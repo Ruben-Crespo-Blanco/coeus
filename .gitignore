@@ -173,3 +173,9 @@ cython_debug/
 #personal todo list
 todo.txt
 core.txt
+
+# Local runtime and private learning data
+.python/
+.uv-cache/
+data/
+.ruff_cache/

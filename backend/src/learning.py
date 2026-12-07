@@ -1,0 +1,329 @@
+"""Deterministic access, assessment, remediation, and spaced recall policies."""
+
+import json
+import random
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from backend.src.curriculum import get_concept, now, require_unlocked
+from backend.src.database import encode
+from backend.src.errors import DomainError
+from backend.src.pedagogy import assessment_load, require_study_access
+
+
+def course_detail(database, course_id):
+    with database.connect() as connection:
+        require_study_access(connection)
+        course = connection.execute("SELECT * FROM courses WHERE id = ?", (course_id,)).fetchone()
+        if not course:
+            raise DomainError("Course not found.", 404)
+        concepts = connection.execute(
+            "SELECT * FROM concepts WHERE course_id = ? ORDER BY position", (course_id,)
+        ).fetchall()
+    plan = json.loads(course["plan"])
+    unlocked = True
+    progress = {}
+    for concept in concepts:
+        progress[concept["id"]] = {
+            "unlocked": unlocked,
+            "mastered": bool(concept["mastered"]),
+            "introduced": bool(concept["introduced"]),
+            "next_review_at": concept["next_review_at"],
+            "needs_remediation": bool(json.loads(concept["failed_questions"])),
+        }
+        unlocked = unlocked and bool(concept["mastered"])
+    return {
+        "id": course_id,
+        "goal": course["goal"],
+        "created_at": course["created_at"],
+        "plan": plan,
+        "progress": progress,
+    }
+
+
+def select_scope(connection, course_id, scope, scope_id):
+    concepts = connection.execute(
+        "SELECT * FROM concepts WHERE course_id = ? ORDER BY position", (course_id,)
+    ).fetchall()
+    if not concepts:
+        raise DomainError("Course not found.", 404)
+    if scope == "course":
+        selected = concepts if scope_id == course_id else []
+    elif scope == "concept":
+        selected = [c for c in concepts if c["id"] == scope_id]
+    else:
+        selected = [
+            c
+            for c in concepts
+            if scope_id
+            == (
+                f"{course_id}:chapter:{c['chapter_index']}"
+                if scope == "chapter"
+                else f"{course_id}:unit:{c['chapter_index']}:{c['unit_index']}"
+            )
+        ]
+    if not selected:
+        raise DomainError("Assessment scope not found in this course.", 404)
+    for concept in selected:
+        require_unlocked(connection, concept)
+        if not concept["introduced"] or not concept["lesson"]:
+            raise DomainError("Open each included lesson before taking this test.", 409)
+    # Cumulative exams reinforce completed material; cannot bypass individual gates.
+    if scope != "concept" and any(not c["mastered"] for c in selected):
+        raise DomainError("Pass each concept before taking a cumulative test.", 403)
+    return selected
+
+
+def public_attempt(attempt):
+    questions = json.loads(attempt["questions"])
+    return {
+        "id": attempt["id"],
+        "course_id": attempt["course_id"],
+        "scope": attempt["scope"],
+        "scope_id": attempt["scope_id"],
+        "purpose": attempt["purpose"],
+        "threshold": attempt["threshold"],
+        "instructions": "Select every correct option. Exact-set scoring; no partial credit. Reasoning helps your tutor but does not affect the score.",
+        "questions": [
+            {
+                "id": q["id"],
+                "concept_id": q["concept_id"],
+                "prompt": q["prompt"],
+                "options": q["options"],
+            }
+            for q in questions
+        ],
+    }
+
+
+def start_exam(database, settings, course_id, request):
+    with database.connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        pending = connection.execute(
+            "SELECT * FROM attempts WHERE submitted_at IS NULL AND cancelled_at IS NULL ORDER BY issued_at LIMIT 1"
+        ).fetchone()
+        if pending:
+            if (
+                pending["course_id"] == course_id
+                and pending["scope"] == request.scope
+                and pending["scope_id"] == request.scope_id
+            ):
+                return public_attempt(pending)
+            raise DomainError("Finish or leave the active test before starting another.", 409)
+        concepts = select_scope(connection, course_id, request.scope, request.scope_id)
+        if request.purpose == "recall":
+            if request.scope != "concept" or not concepts[0]["mastered"]:
+                raise DomainError("Recall tests target one previously mastered concept.")
+            if not concepts[0]["next_review_at"] or concepts[0]["next_review_at"] > now():
+                raise DomainError("This concept is not due for recall yet.", 409)
+        pending = connection.execute(
+            "SELECT * FROM attempts WHERE course_id = ? AND scope = ? AND scope_id = ? AND submitted_at IS NULL AND cancelled_at IS NULL",
+            (course_id, request.scope, request.scope_id),
+        ).fetchone()
+        if pending:
+            return public_attempt(pending)
+        # A fixed bank gives comparable retest results. Shuffle presentation, never the key.
+        questions = []
+        for concept in concepts:
+            lesson = json.loads(concept["lesson"])
+            bank = lesson["questions"]
+            count = (
+                2
+                if request.purpose == "recall" or request.scope == "unit"
+                else 1
+                if request.scope in {"chapter", "course"}
+                else assessment_load(lesson)["question_count"]
+            )
+            failed_ids = {item["question_id"] for item in json.loads(concept["failed_questions"])}
+            priority = [q for q in bank if f"{concept['id']}:{q['id']}" in failed_ids]
+            random.SystemRandom().shuffle(priority)
+            selected = priority[:count]
+            remaining = [q for q in bank if q not in selected]
+            bank = selected + random.SystemRandom().sample(
+                remaining, min(count - len(selected), len(remaining))
+            )
+            for question in bank:
+                question["id"] = f"{concept['id']}:{question['id']}"
+                question["concept_id"] = concept["id"]
+                random.SystemRandom().shuffle(question["options"])
+                questions.append(question)
+        random.SystemRandom().shuffle(questions)
+        attempt_id = uuid4().hex
+        connection.execute(
+            "INSERT INTO attempts (id, course_id, scope, scope_id, purpose, questions, threshold, issued_at, submitted_at, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+            (
+                attempt_id,
+                course_id,
+                request.scope,
+                request.scope_id,
+                request.purpose,
+                encode(questions),
+                settings.mastery_threshold,
+                now(),
+            ),
+        )
+        return public_attempt(
+            connection.execute("SELECT * FROM attempts WHERE id = ?", (attempt_id,)).fetchone()
+        )
+
+
+def submit_exam(database, settings, attempt_id, submission):
+    with database.connect() as connection:
+        # Serialize submissions: replay/concurrent submissions must never increment recall twice.
+        connection.execute("BEGIN IMMEDIATE")
+        attempt = connection.execute(
+            "SELECT * FROM attempts WHERE id = ?", (attempt_id,)
+        ).fetchone()
+        if not attempt:
+            raise DomainError("Test attempt not found.", 404)
+        if attempt["submitted_at"]:
+            raise DomainError("This attempt was already submitted. Start a new test to retry.", 409)
+        if attempt["cancelled_at"]:
+            raise DomainError(
+                "This test was left without submission. Start a new test to retry.", 409
+            )
+        questions = json.loads(attempt["questions"])
+        answers = {answer.question_id: answer for answer in submission.answers}
+        if len(answers) != len(submission.answers) or set(answers) != {q["id"] for q in questions}:
+            raise DomainError(
+                "Submit exactly one answer for every issued question, without duplicates or extra questions."
+            )
+        by_concept = defaultdict(list)
+        feedback = []
+        for question in questions:
+            answer = answers[question["id"]]
+            selected = set(answer.selected_option_ids)
+            if len(selected) != len(answer.selected_option_ids) or not selected <= {
+                o["id"] for o in question["options"]
+            }:
+                raise DomainError(
+                    "Selected choices must be unique and belong to the issued question."
+                )
+            correct = selected == set(question["correct_option_ids"])
+            item = {
+                "question_id": question["id"],
+                "concept_id": question["concept_id"],
+                "prompt": question["prompt"],
+                "options": question["options"],
+                "correct": correct,
+                "selected_option_ids": answer.selected_option_ids,
+                "correct_option_ids": question["correct_option_ids"],
+                "reasoning": answer.reasoning,
+                "explanation": question["explanation"],
+            }
+            feedback.append(item)
+            by_concept[question["concept_id"]].append(item)
+        passed_concepts = []
+        timestamp = datetime.now(timezone.utc)
+        for concept_id, items in by_concept.items():
+            concept = get_concept(connection, concept_id)
+            score = sum(item["correct"] for item in items) / len(items)
+            passed = score >= attempt["threshold"]
+            tested_ids = {item["question_id"] for item in items}
+            failures = [
+                item
+                for item in json.loads(concept["failed_questions"])
+                if item["question_id"] not in tested_ids
+            ]
+            failures += [item for item in items if not item["correct"]]
+            step = concept["review_step"]
+            next_review = concept["next_review_at"]
+            mastered = bool(concept["mastered"]) or passed
+            # Only due retrieval extends the interval. Repeated same-day practice cannot.
+            due = bool(
+                concept["next_review_at"] and concept["next_review_at"] <= timestamp.isoformat()
+            )
+            if passed and (not concept["mastered"] or due):
+                if concept["mastered"]:
+                    step = min(step + 1, len(settings.review_days) - 1)
+                next_review = (timestamp + timedelta(days=settings.review_days[step])).isoformat()
+            elif not passed and concept["mastered"]:
+                step = 0
+                next_review = (timestamp + timedelta(days=settings.review_days[0])).isoformat()
+            connection.execute(
+                "UPDATE concepts SET mastered = ?, review_step = ?, next_review_at = ?, failed_questions = ?, remediation = NULL, tutor_state = ? WHERE id = ?",
+                (
+                    int(mastered),
+                    step,
+                    next_review,
+                    encode(failures),
+                    "{}" if failures else concept["tutor_state"],
+                    concept_id,
+                ),
+            )
+            passed_concepts.append(
+                {
+                    "concept_id": concept_id,
+                    "score": score,
+                    "passed": passed,
+                    "mastered": mastered,
+                    "next_review_at": next_review,
+                }
+            )
+        score = sum(item["correct"] for item in feedback) / len(feedback)
+        result = {
+            "attempt_id": attempt_id,
+            "score": score,
+            "passed": all(c["passed"] for c in passed_concepts),
+            "threshold": attempt["threshold"],
+            "concepts": passed_concepts,
+            "feedback": feedback,
+            "submitted_at": timestamp.isoformat(),
+        }
+        connection.execute(
+            "UPDATE attempts SET submitted_at = ?, result = ? WHERE id = ?",
+            (timestamp.isoformat(), encode(result), attempt_id),
+        )
+        return result
+
+
+def active_exam(database):
+    with database.connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM attempts WHERE submitted_at IS NULL AND cancelled_at IS NULL ORDER BY issued_at LIMIT 1"
+        ).fetchone()
+        return public_attempt(row) if row else None
+
+
+def leave_exam(database, attempt_id):
+    with database.connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT * FROM attempts WHERE id = ?", (attempt_id,)).fetchone()
+        if not row:
+            raise DomainError("Test not found.", 404)
+        if row["submitted_at"]:
+            raise DomainError("This test was already submitted.", 409)
+        connection.execute("UPDATE attempts SET cancelled_at = ? WHERE id = ?", (now(), attempt_id))
+
+
+def next_activity(database, course_id):
+    with database.connect() as connection:
+        concepts = connection.execute(
+            "SELECT * FROM concepts WHERE course_id = ? ORDER BY position", (course_id,)
+        ).fetchall()
+        if not concepts:
+            raise DomainError("Course not found.", 404)
+        # Failed items first, then due recall, then new learning. Navigation stays free.
+        for concept in concepts:
+            if json.loads(concept["failed_questions"]):
+                return {
+                    "type": "remediation",
+                    "concept_id": concept["id"],
+                    "title": concept["title"],
+                }
+        due = [
+            c
+            for c in concepts
+            if c["mastered"] and c["next_review_at"] and c["next_review_at"] <= now()
+        ]
+        if due:
+            first = min(due, key=lambda c: c["next_review_at"])
+            return {"type": "recall", "concept_id": first["id"], "title": first["title"]}
+        for concept in concepts:
+            if not concept["mastered"]:
+                return {"type": "lesson", "concept_id": concept["id"], "title": concept["title"]}
+        return {
+            "type": "complete",
+            "message": "All concepts passed. Revisit lessons or return for due recall.",
+        }
