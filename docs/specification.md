@@ -180,6 +180,24 @@ measure study duration or run a controlled learning study.
 
 ## Remaining product decisions
 
+The [approved feature roadmap](features-for-review.md) records the user's decisions
+for the next development stages. Feature approval does not mean implementation is
+complete. Course editing (F13) is reserved for future course managers and is not a
+student capability. OCR and figure interpretation (F16) remain deferred; multi-PDF
+and folder-based course import (F16A) is approved separately. Reporting corrections
+(F03) must preserve grading, coverage, prerequisites, and audit history under the
+documented anti-gaming conditions.
+
+Section 1 is accepted. Section 2 adds versioned assessment items, blind issue
+review, checked alternatives, and an evidence dashboard, with rendered accessibility
+validation pending. Reports never modify issued attempts, historical scores,
+mastery, readiness, or prerequisite gates. A retired item without a checked
+replacement blocks its required slot instead of reducing assessment coverage.
+Archives include the item/report/revision records and accept Section 1 archives.
+See [implementation checkpoints](implementation-sections.md) for acceptance steps.
+Approved F19 visual course explanations is scheduled in Section 4 with technical
+rendering and source/PDF retention dependencies; it does not reinstate deferred OCR.
+
 No additional decision blocks the local prototype. Before broader distribution,
 choose the repository license (including what “free personal use” permits), decide
 how professional features relate to the public project, validate mastery policy

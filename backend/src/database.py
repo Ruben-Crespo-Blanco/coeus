@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = """
@@ -53,6 +54,40 @@ CREATE TABLE IF NOT EXISTS provider_settings (
     provider TEXT PRIMARY KEY, model TEXT NOT NULL, base_url TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS drafts (
+    kind TEXT NOT NULL, target_id TEXT NOT NULL, data TEXT NOT NULL,
+    updated_at TEXT NOT NULL, PRIMARY KEY(kind, target_id)
+);
+CREATE TABLE IF NOT EXISTS app_state (
+    key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL, kind TEXT NOT NULL,
+    owner_id TEXT, config TEXT NOT NULL, payload TEXT NOT NULL,
+    status TEXT NOT NULL, stage TEXT NOT NULL, result TEXT, error TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS job_in_flight ON jobs(dedup_key)
+WHERE status IN ('queued', 'running', 'cancelling');
+CREATE TABLE IF NOT EXISTS assessment_items (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    slot_id TEXT NOT NULL, version INTEGER NOT NULL, objective TEXT NOT NULL,
+    skill TEXT NOT NULL, difficulty TEXT NOT NULL, question TEXT NOT NULL,
+    audit TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(concept_id, slot_id, version)
+);
+CREATE TABLE IF NOT EXISTS content_reports (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    target_kind TEXT NOT NULL, target_id TEXT NOT NULL, version TEXT NOT NULL,
+    category TEXT NOT NULL, description TEXT NOT NULL, snapshot TEXT NOT NULL,
+    status TEXT NOT NULL, outcome TEXT, created_at TEXT NOT NULL,
+    UNIQUE(concept_id, target_kind, target_id, version)
+);
+CREATE TABLE IF NOT EXISTS content_revisions (
+    id TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES content_reports(id) ON DELETE CASCADE,
+    original TEXT NOT NULL, replacement TEXT NOT NULL, verification TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -66,6 +101,22 @@ class Database:
 
     def initialize(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            with sqlite3.connect(self.path) as source:
+                version = source.execute("PRAGMA user_version").fetchone()[0]
+                if (
+                    version < 3
+                    and source.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='courses'"
+                    ).fetchone()
+                ):
+                    directory = self.path.parent / "backups"
+                    directory.mkdir(exist_ok=True)
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+                    with sqlite3.connect(
+                        directory / f"before-section-{1 if version < 2 else 2}-{stamp}.sqlite3"
+                    ) as destination:
+                        source.backup(destination)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
             attempt_columns = {row[1] for row in connection.execute("PRAGMA table_info(attempts)")}
@@ -97,6 +148,8 @@ class Database:
             course_columns = {row[1] for row in connection.execute("PRAGMA table_info(courses)")}
             if "input_hash" not in course_columns:
                 connection.execute("ALTER TABLE courses ADD COLUMN input_hash TEXT")
+            if "deleted_at" not in course_columns:
+                connection.execute("ALTER TABLE courses ADD COLUMN deleted_at TEXT")
             from backend.src.memory import course_fingerprint
 
             for course in connection.execute(
@@ -114,6 +167,7 @@ class Database:
                             course["id"],
                         ),
                     )
+            connection.execute("PRAGMA user_version = 3")
 
     @contextmanager
     def connect(self):

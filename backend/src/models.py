@@ -66,6 +66,8 @@ class Question(StrictModel):
     options: list[Option] = Field(min_length=4, max_length=6)
     correct_option_ids: list[str] = Field(min_length=1, max_length=5)
     explanation: CitedText
+    skill: Literal["explain", "apply", "transfer"] = "apply"
+    difficulty: Literal["foundation", "standard", "stretch"] = "standard"
 
     @model_validator(mode="after")
     def valid_choices(self):

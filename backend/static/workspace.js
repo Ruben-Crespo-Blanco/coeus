@@ -39,11 +39,13 @@
   let examMode = false;
   let visibility = new Map();
   const dialog = $("settings-dialog");
-  $("open-settings").addEventListener("click", () => {if (!examMode) dialog.showModal();});
+  $("open-settings").addEventListener("click", () => {if (!examMode) {dialog.showModal(); $("provider").focus();}});
   $("close-settings").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {if (!examMode) $("open-settings").focus();});
+  $("library-tools-dialog").addEventListener("close", () => {if (!examMode) $("open-library-tools").focus();});
   $("welcome-create").addEventListener("click", () => {
     $("new-course").open = true;
-    $("new-course").scrollIntoView({behavior: "smooth"});
+    scrollTo("new-course");
     $("pdf").focus();
   });
   function updatePanes() {
@@ -60,10 +62,12 @@
   updatePanes();
   function setExamMode(active) {
     if (active === examMode) return;
-    const blocked = ["library-sidebar", "course-panel", "study-tools", "study-grid", "source-panel", "history-panel", "generation-panel", "empty"];
+    const blocked = ["library-sidebar", "course-panel", "study-tools", "study-grid", "source-panel", "history-panel", "generation-panel", "jobs-panel", "learning-dashboard", "empty"];
     if (active) {
       visibility = new Map(blocked.map(id => [id, $(id).hidden]));
       dialog.close();
+      $("library-tools-dialog").close();
+      $("report-dialog").close();
       for (const id of blocked) {$(id).hidden = true; $(id).inert = true;}
     } else {
       for (const [id, hidden] of visibility) {$(id).hidden = hidden; $(id).inert = false;}
@@ -72,5 +76,11 @@
     document.body.dataset.exam = active ? "active" : "idle";
     $("open-settings").disabled = active;
   }
-  window.CoeusWorkspace = {setExamMode, isExamMode: () => examMode, applyAppearance: apply, normalizeAppearance: normalize};
+  function focus(id) {
+    const node = $(id);
+    if (!node || node.hidden || node.inert || node.closest?.("[hidden], [inert]")) return;
+    node.setAttribute("tabindex", "-1"); node.focus();
+  }
+  function scrollTo(id) {$(id).scrollIntoView({behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start"});}
+  window.CoeusWorkspace = {setExamMode, isExamMode: () => examMode, applyAppearance: apply, normalizeAppearance: normalize, focus, scrollTo};
 })();

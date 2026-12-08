@@ -150,6 +150,10 @@ async def reply(database, provider, concept_id, text, client_id=None):
         )
         connection.execute("UPDATE messages SET status = 'answered' WHERE id = ?", (message_id,))
         connection.execute(
+            "DELETE FROM drafts WHERE kind='chat' AND target_id=? AND json_extract(data, '$.client_id')=?",
+            (concept_id, client_id),
+        )
+        connection.execute(
             "UPDATE concepts SET tutor_state = ? WHERE id = ?", (encode(new_state), concept_id)
         )
     return data

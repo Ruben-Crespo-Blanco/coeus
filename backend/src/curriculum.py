@@ -50,9 +50,13 @@ async def create_course(database, settings, provider_factory, data, filename, go
     input_hash = course_fingerprint(pages, goal)
     with database.connect() as connection:
         existing = connection.execute(
-            "SELECT id FROM courses WHERE input_hash = ? LIMIT 1", (input_hash,)
+            "SELECT id, deleted_at FROM courses WHERE input_hash = ? LIMIT 1", (input_hash,)
         ).fetchone()
     if existing:
+        if existing["deleted_at"]:
+            raise DomainError(
+                "This course is in Trash. Restore it before importing the same material again.", 409
+            )
         event("course.reused", course_id=existing["id"])
         return existing["id"]
     # Stable IDs preserve partial generation cache keys when a failed upload is retried.
@@ -139,9 +143,14 @@ async def create_course(database, settings, provider_factory, data, filename, go
     with database.connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         existing = connection.execute(
-            "SELECT id FROM courses WHERE input_hash = ? LIMIT 1", (input_hash,)
+            "SELECT id, deleted_at FROM courses WHERE input_hash = ? LIMIT 1", (input_hash,)
         ).fetchone()
         if existing:
+            if existing["deleted_at"]:
+                raise DomainError(
+                    "This course is in Trash. Restore it before importing the same material again.",
+                    409,
+                )
             return existing["id"]
         connection.execute(
             "INSERT INTO courses (id, title, goal, plan, created_at, input_hash) VALUES (?, ?, ?, ?, ?, ?)",
@@ -180,7 +189,10 @@ async def create_course(database, settings, provider_factory, data, filename, go
 
 
 def get_concept(connection, concept_id):
-    concept = connection.execute("SELECT * FROM concepts WHERE id = ?", (concept_id,)).fetchone()
+    concept = connection.execute(
+        "SELECT concepts.* FROM concepts JOIN courses ON courses.id=concepts.course_id WHERE concepts.id=? AND courses.deleted_at IS NULL",
+        (concept_id,),
+    ).fetchone()
     if not concept:
         raise DomainError("Concept not found.", 404)
     return concept
@@ -234,6 +246,9 @@ async def open_lesson(database, settings, provider_factory, research, concept_id
 
     def validate_bank(value):
         validate_teaching(value, sources)
+        from backend.src.assessment import validate_quality
+
+        validate_quality(value["questions"])
         if len(value["questions"]) != load["question_count"]:
             raise ContentValidationError(
                 [
@@ -250,6 +265,9 @@ async def open_lesson(database, settings, provider_factory, research, concept_id
         and lesson. Test understanding, transfer, and problem solving. Each has 4–6
         distinct choices with one or several correct choices; include at least one
         multi-answer question. Avoid ambiguous choices and 'all of the above'.
+        Tag each question with skill (explain, apply, transfer) and difficulty
+        (foundation, standard, stretch). Include at least one application or transfer
+        problem. Vary the reasoning scenarios, not only their names or numbers.
         Use question IDs q1, q2 and so on. Give source-supported answer explanations.
         Return JSON.\n"""
         + CITATION_RULES,
@@ -257,6 +275,7 @@ async def open_lesson(database, settings, provider_factory, research, concept_id
             {
                 "concept": concept["title"],
                 "question_count": load["question_count"],
+                "objective": concept["objective"],
                 "lesson": teaching.model_dump(),
                 "sources": source_context(sources),
             }

@@ -7,6 +7,10 @@ A student can upload a file of content of their choosing, or have access to a pr
 
 Still in construction.
 
+Approved roadmap and deferred items: [feature decisions and implementation sequence](docs/features-for-review.md).
+Implementation checkpoints: [four sections and manual validation](docs/implementation-sections.md).
+Changes: [changelog](CHANGELOG.md).
+
 ## Local prototype
 
 The first prototype is a **single-learner, backend-first application** with a small
@@ -66,11 +70,39 @@ to Wikipedia; disable it with `COEUS_EXTERNAL_RESEARCH=false`.
 
 Bind to loopback only. This prototype has no authentication or tenant isolation.
 Courses, extracted source text, conversations, and test history are stored in
-`data/coeus.sqlite3`, excluded from Git. The original PDF binary is not retained;
-citations open the stored page text. The legacy `backend/coeus.db` is untouched
+`data/coeus.sqlite3`, excluded from Git. Background jobs retain uploaded PDF bytes
+until success so failed or interrupted work can resume; successful jobs discard
+their raw upload. Citations open the stored page text. The legacy `backend/coeus.db` is untouched
 and is not used by the prototype.
 
 ### Saved content and development diagnostics
+
+The frontend queues course plans, lessons, and teacher replies as durable local
+jobs. **Generation tasks** shows stages, cancellation, resumption, and finished
+course links. Refreshing does not cancel generation. A job interrupted while
+running requires explicit resumption after restart; validated stages are reused.
+Only one generation job runs at a time. Use one server process/Uvicorn worker.
+Checked alternatives and independent issue reviews use the same job controls.
+Cancellation stops local processing but cannot guarantee the provider stops billing.
+Tutor replies stream as provisional text and enter the transcript only after
+schema and citation validation. Compatible servers may return a complete response.
+
+Chat drafts, test choices/reasoning, and per-lesson reading position autosave to
+SQLite. **Resume …** returns to the last lesson; an active test restores its own
+draft while retaining study restrictions. Draft saving never submits a test.
+
+**Backups & Trash** exports a versioned learning archive and previews imports
+before replacing the library. Restore validates in a separate database, creates
+a safety archive in `data/backups/`, then replaces learning data transactionally.
+Sources, lessons, transcripts, attempts, progress, drafts, jobs, question versions,
+issue reports, and correction history are included;
+API keys, connection preferences, and browser appearance preferences are excluded.
+Current saved credentials remain configured after restore. The archive limit is
+100 MB. Treat archives and automatic backups as private learning records.
+Deleting a course moves it to Trash; restore preserves its history. Permanent
+deletion requires a separate confirmation and does not erase existing backups.
+The first Section 1 schema upgrade saves a consistent SQLite snapshot before
+migration. See the [manual checklist](docs/implementation-sections.md#section-1-manual-validation).
 
 Course overview pages use `/courses/{course_id}` and individual lessons use
 `/courses/{course_id}/lessons/{concept_id}`. These are FastAPI routes with actual
@@ -78,6 +110,14 @@ links, so refresh, bookmarks, opening a new tab, and browser back/forward work.
 Lesson URLs enforce prerequisite access on the server. Cached pages do not need
 another AI generation. The lesson page links back to its course and shows its
 chapter/unit context.
+
+The open course's chapter/unit/lesson outline sits directly below it in the left
+sidebar. Each level is collapsible and the current lesson is highlighted, leaving
+the main pane for reading and discussion. Submitted test feedback distinguishes
+correct selections, wrong selections, and missed correct answers with both color
+and explicit labels. Generation tasks have individual minimize/dismiss controls,
+a finished-task dismissal action, and a restore-dismissed action. Dismissing a
+running task only hides it; cancellation remains a separate action.
 
 Tutor discussions are saved per concept and linked through that concept to the
 course, chapter, and unit. Reopening its lesson restores the transcript and the
@@ -128,6 +168,34 @@ mode and an explicit output budget for these structured generation tasks.
 
 ### Learning rules
 
+**Your next step** explains the recommended activity. Expand **Learning evidence
+and prerequisites** to distinguish Unlocked, In progress, Passed, Needs review,
+and evidence still limited. Locked lessons name their unpassed prerequisites.
+A due topic keeps its previously earned access. The dashboard discloses the pass
+threshold, exact-set scoring, and per-concept requirement before testing.
+
+Lesson passages, saved teacher replies, and issued questions have **Report an
+issue** controls. A report creates a separate case; duplicates on the same
+version reuse it. Report descriptions are retained as untrusted annotations and
+never supplied to the blind verifiers. Outside tests, the frontend queues review;
+during a test it only saves the case. Finish or leave before running its pending
+checks under **Assessment coverage & reported issues**. Teaching corrections need
+a cited proposal and a separate source check; the original is retained in revision
+history. Question retirement requires two consistent blind evidence checks.
+Reports and reviews never regrade historical attempts, grant credit, change
+readiness, waive objectives, or unlock content. There is no student key editor.
+
+Use **Prepare checked alternatives** in the lesson's coverage controls to generate
+a small reserve at additional provider cost. Alternatives must retain their slot's
+objective, skill, difficulty target, and single/multiple-answer form, pass duplicate
+checks, and pass independent solving and coverage checks. Tests prefer unseen
+versions within fixed slots. A confirmed faulty version is excluded from future
+tests; if its slot has no eligible version, testing stops until a checked
+replacement is prepared. Issued attempts retain their exact versions and keys.
+Only a new objectively successful assessment supplies evidence to resolve a prior
+mistake. See the [Section 2 manual checklist](docs/implementation-sections.md#section-2-manual-validation)
+and [accessibility validation record](docs/accessibility-section-2.md).
+
 - The plan's sequence is fixed after generation. The backend requires all previous
   concepts to have passed before a new concept can be opened; the tutor cannot
   override this. All previously unlocked concepts remain freely accessible.
@@ -156,8 +224,8 @@ mode and an explicit output budget for these structured generation tasks.
 PDFs must contain extractable text: maximum 20 MB, 150 pages, and 120,000 extracted
 characters. Scans need OCR beforehand; diagrams, images, and equation layout are
 not interpreted. Larger documents should be split before uploading. Plans contain
-at most 48 concepts. Generation runs on demand and can take several minutes;
-durable background jobs and streaming are not implemented.
+at most 48 concepts. Background generation can take several minutes. This local
+job queue supports one server process; it is not a distributed worker system.
 
 Lessons, tutor explanations, and answer explanations carry page citations whose
 quotes are checked against stored evidence. This verifies provenance, not factual
@@ -168,8 +236,9 @@ research, authoritative-source selection, and stronger contradiction detection
 remain future work.
 
 Tests are consistently graded but are **not psychometrically standardized**.
-AI-authored questions and the blind check can both be wrong; repeating the same
-bank can reward memorization. Passing is a prototype mastery signal, not proof
+AI-authored questions and their independent checks can both be wrong. The small
+reserve can repeat after exhaustion, and difficulty labels are not empirically
+calibrated. Repetition can reward memorization. Passing is a prototype mastery signal, not proof
 of durable understanding. Learning-speed and delayed-recall improvements have
 not yet been demonstrated. See [the specification](docs/specification.md) for
 decisions, architecture, and evaluation plans.
@@ -187,6 +256,8 @@ sell access or handle payments. No open-source license has been selected yet.
 .venv\Scripts\ruff.exe check backend tests
 .venv\Scripts\ruff.exe format --check backend tests
 node --check backend/static/app.js
+node --check backend/static/recovery.js
+node --check backend/static/quality.js
 node --test tests/frontend_model_picker.test.cjs
 node --test tests/frontend_workspace.test.cjs
 ```

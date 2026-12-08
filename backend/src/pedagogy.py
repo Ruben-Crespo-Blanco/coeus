@@ -34,6 +34,8 @@ def clean_teaching(value):
 
 
 def assessment_load(lesson):
+    if lesson.get("assessment_policy"):
+        return lesson["assessment_policy"]
     words = sum(len(re.findall(r"\w+", section["text"])) for section in lesson["sections"])
     return {"word_count": words, "question_count": min(5, max(2, math.ceil(words / 250)))}
 

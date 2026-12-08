@@ -140,7 +140,14 @@ class FakeProvider:
                 "questions": [
                     {
                         "id": f"q{index}",
-                        "prompt": f"Application scenario {index}: select every true statement.",
+                        "prompt": [
+                            "Which statements explain why balanced and unbalanced forces produce different motion?",
+                            "A loaded trolley is pushed with a larger net force. Which predictions follow?",
+                            "How could you design an experiment to distinguish the effects of mass and force?",
+                            "A spacecraft changes direction in empty space. Which physical interpretations are valid?",
+                            "Evaluate a claim that constant velocity requires a continual net force.",
+                        ][index],
+                        "skill": "explain" if index == 0 else "apply" if index == 1 else "transfer",
                         "options": [
                             {"id": "A", "text": "Net force changes motion"},
                             {"id": "B", "text": "More force gives more acceleration"},

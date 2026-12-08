@@ -224,14 +224,17 @@ def test_concurrent_submission_changes_progress_once(harness, course):
         assert sorted(pool.map(lambda _: submit(), range(2))) == [200, 409]
 
 
-def test_delete_removes_course_sources_dialogue_and_history(harness, course):
+def test_delete_moves_course_to_trash_and_purge_removes_its_records(harness, course):
     client, app, _ = harness
     first, _ = concept_ids(course)
     client.post(f"/api/concepts/{first}/lesson")
     client.post(f"/api/concepts/{first}/messages", json={"text": "Help me understand"})
-    issue(client, course["id"], first)
+    attempt = issue(client, course["id"], first)
+    client.post(f"/api/exams/{attempt['id']}/leave")
     assert client.delete(f"/api/courses/{course['id']}").status_code == 204
     assert client.get(f"/api/courses/{course['id']}").status_code == 404
+    assert client.get("/api/trash").json()[0]["id"] == course["id"]
+    assert client.delete(f"/api/trash/{course['id']}").status_code == 204
     with app.state.database.connect() as connection:
         for table in ["courses", "sources", "concepts", "messages", "attempts"]:
             assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0

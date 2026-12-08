@@ -6,6 +6,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -15,10 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.config import Settings
-from backend.src import curriculum, learning, tutor
+from backend.src import archives, curriculum, learning, quality_api, section_one, tutor
 from backend.src.credentials import CredentialStore, public_preferences, resolve_provider
 from backend.src.database import Database
 from backend.src.errors import DomainError
+from backend.src.jobs import JobManager
 from backend.src.models import ExamRequest, ExamSubmission, ProviderPreferences, TutorMessage
 from backend.src.observability import configure_logging, event, request_id
 from backend.src.pedagogy import require_study_access
@@ -37,8 +39,12 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
     async def lifespan(app):
         configure_logging(settings.data_dir, settings.log_level)
         database.initialize()
+        await manager.start()
         event("application.started")
-        yield
+        try:
+            yield
+        finally:
+            await manager.close()
 
     app = FastAPI(
         title="Coeus",
@@ -52,6 +58,27 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
     app.state.research = research or WikipediaResearch()
     app.state.provider_factory = provider_factory or (
         lambda request: HTTPProvider(resolve_provider(database, credentials, request.headers))
+    )
+
+    def job_provider(config):
+        headers = {
+            "x-ai-provider": config.get("provider", ""),
+            "x-ai-model": config.get("model", ""),
+            "x-ai-base-url": config.get("base_url", ""),
+        }
+        return app.state.provider_factory(SimpleNamespace(headers=headers))
+
+    manager = JobManager(database, settings, job_provider, app.state.research)
+    app.state.jobs = manager
+    app.include_router(
+        quality_api.router(
+            database, manager, lambda request: app.state.provider_factory(request), settings
+        )
+    )
+    app.include_router(
+        section_one.router(
+            database, manager, lambda request: app.state.provider_factory(request), settings
+        )
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
@@ -123,7 +150,7 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
     def course_page(course_id: str):
         with database.connect() as connection:
             if not connection.execute(
-                "SELECT 1 FROM courses WHERE id = ?", (course_id,)
+                "SELECT 1 FROM courses WHERE id = ? AND deleted_at IS NULL", (course_id,)
             ).fetchone():
                 raise DomainError("Course not found.", 404)
         return FileResponse(STATIC / "index.html")
@@ -268,7 +295,7 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
             return [
                 dict(row)
                 for row in connection.execute(
-                    "SELECT id, title, goal, created_at FROM courses ORDER BY created_at DESC"
+                    "SELECT id, title, goal, created_at FROM courses WHERE deleted_at IS NULL ORDER BY created_at DESC"
                 )
             ]
 
@@ -305,14 +332,7 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
 
     @app.delete("/api/courses/{course_id}", status_code=204)
     def delete_course(course_id: str):
-        with database.connect() as connection:
-            # Remove private draft memory as part of deleting a course.
-            connection.execute(
-                "DELETE FROM generations WHERE owner_id = ? OR owner_id IN (SELECT id FROM concepts WHERE course_id = ?)",
-                (course_id, course_id),
-            )
-            if not connection.execute("DELETE FROM courses WHERE id = ?", (course_id,)).rowcount:
-                raise DomainError("Course not found.", 404)
+        archives.trash_course(database, course_id)
 
     @app.get("/api/courses/{course_id}/next")
     def next_activity(course_id: str):
@@ -386,7 +406,10 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
     def source(source_id: str):
         with database.connect() as connection:
             require_study_access(connection)
-            row = connection.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+            row = connection.execute(
+                "SELECT sources.* FROM sources JOIN courses ON courses.id=sources.course_id WHERE sources.id=? AND courses.deleted_at IS NULL",
+                (source_id,),
+            ).fetchone()
             if not row:
                 raise DomainError("Source not found.", 404)
             return {**dict(row), "pages": json.loads(row["pages"])}

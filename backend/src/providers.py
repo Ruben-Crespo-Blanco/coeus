@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from backend.src.errors import ContentValidationError, DomainError
 from backend.src.observability import event
+from backend.src.work_context import stream
 
 Output = TypeVar("Output", bound=BaseModel)
 
@@ -186,11 +187,29 @@ class HTTPProvider:
                 payload.update({"thinking": {"type": "disabled"}, "max_tokens": 16000})
         try:
             async with httpx.AsyncClient(timeout=180, transport=self.transport) as client:
-                response = await client.post(
-                    self.base_url.rstrip("/") + path, headers=headers, json=payload
-                )
-                response.raise_for_status()
-                data = response.json()
+                callback = stream.get()
+                if callback:
+                    callback("")
+                    payload["stream"] = True
+                    async with client.stream(
+                        "POST", self.base_url.rstrip("/") + path, headers=headers, json=payload
+                    ) as response:
+                        if response.is_error:
+                            await response.aread()
+                        response.raise_for_status()
+                        if "application/json" in response.headers.get("content-type", ""):
+                            # Some compatible servers accept stream=True but return one
+                            # normal response. Validate it without making a second request.
+                            await response.aread()
+                            data = response.json()
+                        else:
+                            data = await self._collect_stream(response, callback)
+                else:
+                    response = await client.post(
+                        self.base_url.rstrip("/") + path, headers=headers, json=payload
+                    )
+                    response.raise_for_status()
+                    data = response.json()
             event(
                 "provider.response",
                 provider=self.config.provider,
@@ -232,6 +251,44 @@ class HTTPProvider:
         except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError):
             # Do not expose provider response bodies: they can contain credentials or source data.
             raise DomainError("Could not read the model provider response.", 502) from None
+
+    async def _collect_stream(self, response, callback):
+        text, finish = "", None
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            raw = line[5:].strip()
+            if raw == "[DONE]":
+                break
+            if not raw:
+                continue
+            data = json.loads(raw)
+            if data.get("error") or data.get("type") == "error":
+                raise DomainError(
+                    "The provider reported an error while streaming. Your saved message can be retried.",
+                    502,
+                )
+            chunk = ""
+            if self.config.provider == "anthropic":
+                if (
+                    data.get("type") == "content_block_delta"
+                    and data.get("delta", {}).get("type") == "text_delta"
+                ):
+                    chunk = data["delta"].get("text", "")
+                elif data.get("type") == "message_delta":
+                    finish = data.get("delta", {}).get("stop_reason")
+            elif data.get("choices"):
+                choice = data["choices"][0]
+                chunk = choice.get("delta", {}).get("content") or ""
+                finish = choice.get("finish_reason") or finish
+            if not isinstance(chunk, str):
+                raise ValueError("Invalid text delta")
+            if chunk:
+                text += chunk
+                callback(text)
+        if self.config.provider == "anthropic":
+            return {"stop_reason": finish, "content": [{"type": "text", "text": text}]}
+        return {"choices": [{"finish_reason": finish, "message": {"content": text}}]}
 
     def _provider_error(self, response):
         """Classify provider diagnostics without reflecting arbitrary private response text."""

@@ -1,5 +1,6 @@
 """Persistent validated generation stages and private diagnostic drafts."""
 
+import asyncio
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from uuid import uuid4
 from backend.src.database import encode
 from backend.src.errors import DomainError
 from backend.src.observability import event
+from backend.src.work_context import stage
 
 
 def timestamp():
@@ -35,6 +37,7 @@ class MemoryProvider:
         self.endpoint = getattr(config, "base_url", "")
 
     async def generate(self, system, prompt, output, *, validator=None):
+        stage(output.__name__, "checking_cache")
         key = digest(
             {
                 "owner": self.owner_id,
@@ -61,6 +64,7 @@ class MemoryProvider:
                 stage=output.__name__,
                 owner_id=self.owner_id,
             )
+            stage(output.__name__, "reused")
             return output.model_validate(data)
         generation_id = uuid4().hex
         with self.database.connect() as connection:
@@ -86,6 +90,7 @@ class MemoryProvider:
             provider=self.provider_name,
             model=self.model,
         )
+        stage(output.__name__, "generating")
 
         def record(attempt, status, text, diagnostics):
             # The API key never belongs in the model prompt, but redact it defensively
@@ -103,6 +108,13 @@ class MemoryProvider:
             result = await self.provider.generate(
                 system, prompt, output, validator=validator, on_attempt=record
             )
+        except asyncio.CancelledError:
+            with self.database.connect() as connection:
+                connection.execute(
+                    "UPDATE generations SET status='interrupted', updated_at=? WHERE id=?",
+                    (timestamp(), generation_id),
+                )
+            raise
         except Exception as error:
             issues = getattr(error, "issues", [{"type": type(error).__name__}])
             with self.database.connect() as connection:
@@ -131,6 +143,7 @@ class MemoryProvider:
                 (encode(result.model_dump()), timestamp(), generation_id),
             )
         event("generation.validated", generation_id=generation_id, stage=output.__name__)
+        stage(output.__name__, "validated")
         return result
 
     def reject_stage(self, stage):
