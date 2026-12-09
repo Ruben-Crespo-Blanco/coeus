@@ -11,9 +11,9 @@ window.CoeusRecovery = (() => {
   try {taskPreferences = JSON.parse(localStorage.getItem("coeus.tasks") || "null");} catch { /* Use session preferences if storage is unavailable. */ }
   const taskIds = value => Array.isArray(value) ? value.filter(id => typeof id === "string").slice(-500) : [];
   const dismissed = new Set(taskIds(taskPreferences?.dismissed));
-  const minimized = new Set(taskIds(taskPreferences?.minimized));
+  const expanded = new Set(taskIds(taskPreferences?.expanded));
   function rememberTasks() {
-    try {localStorage.setItem("coeus.tasks", JSON.stringify({dismissed: [...dismissed].slice(-500), minimized: [...minimized].slice(-500)}));} catch { /* Controls still work for this session. */ }
+    try {localStorage.setItem("coeus.tasks", JSON.stringify({dismissed: [...dismissed].slice(-500), expanded: [...expanded].slice(-500)}));} catch { /* Controls still work for this session. */ }
   }
   function taskButton(text, action) {
     const node = app.element("button", text, "secondary");
@@ -29,7 +29,7 @@ window.CoeusRecovery = (() => {
 
   async function saveChat(payload = null) {
     if (!app.state.concept || !study()) return;
-    const data = payload || {text: $("message").value, client_id: app.state.pendingMessage?.client_id || null};
+    const data = payload ? {text:payload.text, client_id:payload.client_id || null} : {text: $("message").value, client_id: app.state.pendingMessage?.client_id || null};
     await app.api(`/api/concepts/${app.state.concept}/draft`, {method: "POST", body: data});
     draftNotice("Draft saved locally.");
   }
@@ -45,6 +45,7 @@ window.CoeusRecovery = (() => {
   }
   async function flush() {
     clearTimeout(chatTimer); clearTimeout(positionTimer);
+    if (study()) await window.CoeusCourseNotebook.flush();
     if (study() && !$("tutor-form").hidden) {await saveChat(); await savePosition();}
     await saveTest();
   }
@@ -78,6 +79,8 @@ window.CoeusRecovery = (() => {
     latestJobs = jobs;
     $("jobs-list").replaceChildren();
     const active = jobs.filter(job => ["queued", "running", "cancelling"].includes(job.status)).length;
+    const attention = jobs.filter(job => ["failed", "interrupted"].includes(job.status)).length;
+    $("show-jobs").textContent = `Generation tasks${active ? ` (${active} active)` : ""}${attention ? ` (${attention} need attention)` : ""}`;
     const hidden = jobs.filter(job => dismissed.has(job.id)).length;
     $("jobs-summary").textContent = `${active} active · ${jobs.length - active} stopped or finished · ${hidden} dismissed`;
     $("restore-dismissed-jobs").hidden = !dismissed.size;
@@ -88,13 +91,13 @@ window.CoeusRecovery = (() => {
       received(job).catch(status);
       if (dismissed.has(job.id)) continue;
       const box = app.element("div", undefined, "job-card");
-      const title = `${({tutor: "Teacher reply", lesson: "Lesson", course: "Course", quality: "Checked alternatives", review: "Evidence review"})[job.kind]} · ${job.status}`;
+      const title = `${({tutor: "Teacher reply", lesson: "Lesson", course: "Course", quality: "Checked alternatives", review: "Evidence review",visuals:"Visual explanations",evaluation:"Learning evaluation"})[job.kind]} · ${job.status}`;
       const controls = app.element("div", undefined, "job-controls");
       const body = app.element("div"); body.id = `job-details-${job.id}`;
-      body.hidden = minimized.has(job.id);
+      body.hidden = !expanded.has(job.id);
       const toggle = taskButton(body.hidden ? "Expand" : "Minimize", () => {
-        if (minimized.has(job.id)) minimized.delete(job.id); else minimized.add(job.id);
-        rememberTasks(); body.hidden = minimized.has(job.id);
+        if (expanded.has(job.id)) expanded.delete(job.id); else expanded.add(job.id);
+        rememberTasks(); body.hidden = !expanded.has(job.id);
         toggle.textContent = body.hidden ? "Expand" : "Minimize";
         toggle.setAttribute("aria-expanded", String(!body.hidden));
       });
@@ -140,6 +143,10 @@ window.CoeusRecovery = (() => {
           await app.openLesson(job.owner_id);
         }
         if (job.status === "succeeded") await app.listCourses();
+        if(job.status==="succeeded"&&job.owner_id===app.state.concept&&study()){
+          if(job.kind==="visuals")await window.CoeusLibrary.refreshVisuals();
+          if(job.kind==="evaluation")await window.CoeusLibrary.refreshEvaluations();
+        }
       }
     }
   }
@@ -161,7 +168,7 @@ window.CoeusRecovery = (() => {
   async function queueLesson(id) {
     app.state.lessonWaiting = true;
     const job = await app.api(`/api/jobs/lessons/${id}`, {method: "POST"});
-    $("jobs-panel").hidden = false;
+    /* Generation stays in the background until the learner opens its panel. */
     await loadJobs(); subscribe(job.id);
   }
   async function queueTutor(payload, retry = false, clearInput = true) {
@@ -173,7 +180,7 @@ window.CoeusRecovery = (() => {
       $("message").value = ""; app.state.pendingMessage = null;
       await saveChat({text: "", client_id: null});
     }
-    $("jobs-panel").hidden = false;
+    /* Generation stays in the background until the learner opens its panel. */
     await loadJobs(); subscribe(job.id);
   }
 

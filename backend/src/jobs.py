@@ -5,7 +5,7 @@ import base64
 import json
 from uuid import uuid4
 
-from backend.src import assessment, corrections, curriculum, tutor
+from backend.src import assessment, corrections, curriculum, evaluation, imports, tutor, visuals
 from backend.src.database import encode
 from backend.src.errors import DomainError
 from backend.src.memory import digest, timestamp
@@ -79,6 +79,7 @@ class JobManager:
                 (timestamp(),),
             )
             connection.execute("UPDATE generations SET status='interrupted' WHERE status='running'")
+            connection.execute("UPDATE usage_events SET status='unknown' WHERE status='in_flight'")
         self.runner = asyncio.create_task(self._loop())
 
     async def close(self):
@@ -97,7 +98,7 @@ class JobManager:
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             require_study_access(connection)
-            if kind in {"lesson", "tutor", "quality"}:
+            if kind in {"lesson", "tutor", "quality", "visuals", "evaluation"}:
                 concept = curriculum.get_concept(connection, owner)
                 curriculum.require_unlocked(connection, concept)
             if kind == "review":
@@ -144,7 +145,7 @@ class JobManager:
             row = connection.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
             if not row:
                 raise DomainError("Generation job not found.", 404)
-            if row["kind"] in {"tutor", "quality", "review"}:
+            if row["kind"] in {"tutor", "quality", "review", "visuals", "evaluation"}:
                 require_study_access(connection)
         result = {
             key: row[key]
@@ -272,14 +273,27 @@ class JobManager:
                 return self.factory(config)
 
             if job["kind"] == "course":
-                course_id = await curriculum.create_course(
-                    self.database,
-                    self.settings,
-                    factory,
-                    base64.b64decode(payload["pdf"], validate=True),
-                    payload["filename"],
-                    payload["goal"],
-                )
+                if payload.get("files"):
+                    course_id = await imports.create(
+                        self.database,
+                        self.settings,
+                        factory,
+                        payload["files"],
+                        payload["goal"],
+                        payload.get("retain_pdf", False),
+                        payload.get("source_policy", "supplement"),
+                    )
+                else:
+                    course_id = await curriculum.create_course(
+                        self.database,
+                        self.settings,
+                        factory,
+                        base64.b64decode(payload["pdf"], validate=True),
+                        payload["filename"],
+                        payload["goal"],
+                        payload.get("retain_pdf", False),
+                        payload.get("source_policy", "supplement"),
+                    )
                 result = {"course_id": course_id}
             elif job["kind"] == "lesson":
                 await curriculum.open_lesson(
@@ -290,11 +304,22 @@ class JobManager:
                     result = {"course_id": concept["course_id"], "concept_id": concept["id"]}
             elif job["kind"] == "tutor":
                 result = await tutor.reply(
-                    self.database, factory, job["owner_id"], payload["text"], payload["client_id"]
+                    self.database,
+                    factory,
+                    job["owner_id"],
+                    payload["text"],
+                    payload["client_id"],
+                    payload.get("mode", "auto"),
                 )
             elif job["kind"] == "quality":
                 result = await assessment.prepare_alternatives(
                     self.database, factory, job["owner_id"]
+                )
+            elif job["kind"] == "visuals":
+                result = await visuals.generate(self.database, factory, job["owner_id"])
+            elif job["kind"] == "evaluation":
+                result = await evaluation.generate(
+                    self.database, factory, job["owner_id"], payload.get("delay_days", 3)
                 )
             else:
                 result = await corrections.review_report(self.database, factory, job["owner_id"])

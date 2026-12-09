@@ -44,6 +44,9 @@ def conversation(database, concept_id):
         rows = connection.execute(
             "SELECT * FROM messages WHERE concept_id = ? ORDER BY id", (concept_id,)
         ).fetchall()
+        modes = {
+            r[0]: r[1] for r in connection.execute("SELECT message_id, mode FROM message_modes")
+        }
         result = {
             "context": context_for_concept(connection, concept),
             "tutor_state": json.loads(concept["tutor_state"]),
@@ -53,6 +56,7 @@ def conversation(database, concept_id):
                     "role": row["role"],
                     "status": row["status"],
                     "client_id": row["client_id"],
+                    "mode": modes.get(row["id"], "auto"),
                     "created_at": row["created_at"],
                     "content": json.loads(row["body"])
                     if row["role"] == "assistant"
@@ -67,7 +71,7 @@ def conversation(database, concept_id):
         return result
 
 
-async def reply(database, provider, concept_id, text, client_id=None):
+async def reply(database, provider, concept_id, text, client_id=None, mode="auto"):
     client_id = client_id or uuid4().hex
     with database.connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -94,6 +98,13 @@ async def reply(database, provider, concept_id, text, client_id=None):
                 "INSERT INTO messages (concept_id, role, body, created_at, client_id, status) VALUES (?, 'user', ?, ?, ?, 'pending')",
                 (concept_id, text, now(), client_id),
             ).lastrowid
+        saved_mode = connection.execute(
+            "SELECT mode FROM message_modes WHERE message_id=?", (message_id,)
+        ).fetchone()
+        if saved_mode:
+            mode = saved_mode[0]
+        else:
+            connection.execute("INSERT INTO message_modes VALUES (?, ?)", (message_id, mode))
         lesson = json.loads(concept["lesson"])
         failures = json.loads(concept["failed_questions"])
         sources = concept_sources(connection, concept, cited_source_ids(lesson))
@@ -106,6 +117,21 @@ async def reply(database, provider, concept_id, text, client_id=None):
         ).fetchone()["goal"]
         state = json.loads(concept["tutor_state"])
         context = context_for_concept(connection, concept)
+        candidates = connection.execute(
+            "SELECT id, label, explanation FROM learning_gaps WHERE course_id=? AND status='active' ORDER BY updated_at DESC LIMIT 20",
+            (concept["course_id"],),
+        ).fetchall()
+        context["learning_gaps"] = [dict(g) for g in candidates]
+        recent = connection.execute(
+            "SELECT result FROM attempts WHERE course_id=? AND submitted_at IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(questions) WHERE json_extract(value, '$.concept_id')=?) ORDER BY submitted_at DESC LIMIT 3",
+            (concept["course_id"], concept_id),
+        ).fetchall()
+        context["recent_checks"] = [
+            {"score": c["score"], "passed": c["passed"]}
+            for r in recent
+            for c in json.loads(r["result"])["concepts"]
+            if c["concept_id"] == concept_id
+        ]
     try:
         result = await generate_turn(
             database,
@@ -119,6 +145,7 @@ async def reply(database, provider, concept_id, text, client_id=None):
             messages,
             state,
             context,
+            mode,
         )
     except Exception:
         with database.connect() as connection:
@@ -136,7 +163,8 @@ async def reply(database, provider, concept_id, text, client_id=None):
         data["test_recommendation"] = (
             "You’ve demonstrated explanation, application, and reasoning. Take the test to check your understanding and unlock the next step."
         )
-    new_state = {**assessment, "ready_for_test": ready, "updated_at": now()}
+    new_state = {**assessment, "ready_for_test": ready, "teaching_mode": mode, "updated_at": now()}
+    data["teaching_mode"] = mode
     with database.connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
         existing_reply = connection.execute(
@@ -156,11 +184,25 @@ async def reply(database, provider, concept_id, text, client_id=None):
         connection.execute(
             "UPDATE concepts SET tutor_state = ? WHERE id = ?", (encode(new_state), concept_id)
         )
+        from backend.src.learning_support import hypotheses
+
+        hypotheses(connection, concept, message_id, assessment["hypotheses"])
     return data
 
 
 async def generate_turn(
-    database, provider, concept_id, text, goal, lesson, failures, sources, messages, state, context
+    database,
+    provider,
+    concept_id,
+    text,
+    goal,
+    lesson,
+    failures,
+    sources,
+    messages,
+    state,
+    context,
+    mode="auto",
 ):
     provider = provider() if callable(provider) else provider
 
@@ -168,6 +210,20 @@ async def generate_turn(
         clean_teaching(value)
         validate_citations(value, sources)
         understanding = value["understanding"]
+        allowed_gaps = {g["id"] for g in context.get("learning_gaps", [])}
+        if any(not set(h["related_gap_ids"]) <= allowed_gaps for h in understanding["hypotheses"]):
+            raise ContentValidationError(
+                [{"type": "gap_reference", "message": "Link only supplied learning gap IDs."}]
+            )
+        if value["text"].count("?") > 1:
+            raise ContentValidationError(
+                [
+                    {
+                        "type": "question_density",
+                        "message": "Ask at most one focused question; combine criteria when the learner already demonstrated them.",
+                    }
+                ]
+            )
         ready = (
             set(understanding["demonstrated"]) == {"explain", "apply", "reason"}
             and not understanding["remaining_gaps"]
@@ -204,6 +260,18 @@ async def generate_turn(
         stop routine questioning and clearly encourage taking the objective test.
         Do not append another Socratic question in that state. Answer voluntary follow-up
         questions directly; reopen teaching only if they reveal a specific gap.
+        Adapt using recent objective checks and actual learner reasoning. In auto
+        mode, scaffold specific errors with a worked example; extend to a harder
+        application only when demonstrated understanding supports it. Brief mode
+        requests a concise direct explanation, example mode a worked example, and
+        challenge mode one deeper application within the current objective. These
+        modes cannot change scored question counts, gates, thresholds, or the plan.
+        Do not force extra questions merely to fill a checklist. One explanation
+        can demonstrate several criteria. Suggest lesson-size concerns as advisory
+        teaching notes rather than restructuring the course. Hypotheses are revisable
+        explanations of errors, not ability labels. Link related supplied learning
+        gap IDs only when evidence suggests the same cause across topics; never
+        accept a learner's disputed annotation as proof that an assessed error is gone.
         You cannot browse: all factual claims must use supplied evidence. Explicitly
         flag insufficient evidence and contradictions. Return JSON.\n"""
         + CITATION_RULES,
@@ -214,6 +282,7 @@ async def generate_turn(
                 "context": context,
                 "objective": context.get("objective", ""),
                 "previous_understanding": state,
+                "teaching_mode": mode,
                 "lesson": lesson["sections"],
                 "opening_question": lesson["socratic_question"],
                 "failed_items": failures,

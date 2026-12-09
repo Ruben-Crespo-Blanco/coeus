@@ -105,9 +105,17 @@ class MemoryProvider:
                 )
 
         try:
-            result = await self.provider.generate(
-                system, prompt, output, validator=validator, on_attempt=record
+            from backend.src.usage import UsageMeter, current_meter
+
+            usage_token = current_meter.set(
+                UsageMeter(self.database, self.owner_id, output.__name__, generation_id)
             )
+            try:
+                result = await self.provider.generate(
+                    system, prompt, output, validator=validator, on_attempt=record
+                )
+            finally:
+                current_meter.reset(usage_token)
         except asyncio.CancelledError:
             with self.database.connect() as connection:
                 connection.execute(

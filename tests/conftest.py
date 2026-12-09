@@ -196,7 +196,7 @@ class NoResearch:
 def harness(tmp_path):
     provider = FakeProvider()
     settings = Settings(data_dir=tmp_path, external_research=False)
-    app = create_app(settings, lambda request: provider, NoResearch())
+    app = create_app(settings, lambda request: provider, NoResearch(), exclusive=False)
     with TestClient(app, base_url="http://localhost") as client:
         yield client, app, provider
 

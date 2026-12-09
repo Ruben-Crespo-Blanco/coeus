@@ -25,8 +25,6 @@ class Settings:
         default_factory=lambda: os.getenv("COEUS_EXTERNAL_RESEARCH", "true").lower() == "true"
     )
     max_upload_bytes: int = 20 * 1024 * 1024
-    max_pdf_pages: int = 150
-    max_source_chars: int = 120_000
     log_level: str = field(default_factory=lambda: os.getenv("COEUS_LOG_LEVEL", "INFO"))
 
     def __post_init__(self):

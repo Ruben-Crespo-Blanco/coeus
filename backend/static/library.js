@@ -1,0 +1,552 @@
+"use strict";
+
+window.CoeusLibrary = (() => {
+  const $ = id => document.getElementById(id);
+  let app, selected = [],
+    preview, visualBox, visualContent, evalBox, evalContent, timing = false,
+    lastActivity = Date.now(),
+    lastSample = Date.now();
+  const sessions = new Map();
+  const el = (tag, text, cls) => app.element(tag, text, cls);
+
+  function invalidate() {
+    preview = null;
+    $("import-status").textContent = "Preview the selected files before generation.";
+  }
+
+  function pick(input) {
+    selected = Array.from(input.files || []).map(file => ({
+      file,
+      path: file.webkitRelativePath || file.name,
+      include: /\.pdf$/i.test(file.name)
+    }));
+    invalidate();
+    selectionList();
+  }
+
+  function selectionList(rows = []) {
+    $("import-files").replaceChildren();
+    let includedIndex = 0;
+    selected.forEach((item, index) => {
+      const row = item.include ? rows[includedIndex++] : null;
+      const label = el("label"),
+        check = el("input");
+      check.type = "checkbox";
+      check.checked = item.include;
+      check.addEventListener("change", () => {
+        item.include = check.checked;
+        invalidate();
+      });
+      label.append(check, document.createTextNode(
+        `${index+1}. ${item.path} - ${Math.ceil(item.file.size/1024)} KB${/\.pdf$/i.test(item.file.name)?"":" (unsupported file, excluded)"}`
+      ));
+      if (row) label.append(el("span", row.error || (row.duplicate_of !== null ?
+          ` Duplicate of selected file ${row.duplicate_of+1}` :
+          ` - ${row.pages} pages - ${row.sha256?.slice(0,8)||""}`), row.error || row
+        .duplicate_of !== null ? "warning" : "fine-print"));
+      $("import-files").append(label);
+    });
+  }
+  async function previewImport() {
+    const included = selected.filter(f => f.include);
+    if (!included.length) throw new Error("Select one or more PDFs or a PDF folder.");
+    const form = new FormData();
+    for (const item of included) form.append("files", item.file, item.path);
+    const data = await app.api("/api/imports/preview", {
+      method: "POST",
+      body: form
+    });
+    preview = data.valid ? data.import_id : null;
+    selectionList(data.files);
+    $("import-status").textContent =
+      `${data.pages} pages · ${data.characters} extracted characters · ${(data.bytes/1024/1024).toFixed(2)} MB. ${data.errors.join(" ")} ${data.valid?"Ready to generate.":"Remove invalid/duplicate files and preview again."} ${data.notice}`;
+  }
+  async function startImport() {
+    if (!preview) throw new Error("Preview the selected PDFs and resolve any errors first.");
+    await window.CoeusStudy.checkConnection();
+    await app.api(`/api/imports/${preview}/start`, {
+      method: "POST",
+      body: {
+        goal: $("goal").value,
+        retain_pdf: $("retain-pdf").checked,
+        source_policy: $("source-policy").value
+      }
+    });
+    /* Generation stays in the background until the learner opens its panel. */
+    await window.CoeusRecovery.loadJobs();
+  }
+  async function notes(target = $("notebook-entries")) {
+    const rows = await app.api(
+      `/api/notebook${app.state.course?`?course_id=${encodeURIComponent(app.state.course.id)}`:""}`);
+    target.replaceChildren();
+    for (const row of rows) {
+      const card = el("details", undefined, "evidence-card");
+      card.append(el("summary",
+        `Personal ${row.kind} - ${row.concept_title || "Lesson"} - ${new Date(row.updated_at).toLocaleString()}`
+        ));
+      if (row.quote) card.append(el("blockquote", row.quote));
+      const label = el("label", "Your note"),
+        body = el("textarea");
+      body.maxLength = 10000;
+      body.value = row.body;
+      label.append(body);
+      if (row.url) card.append(app.link(`Return to ${row.concept_title||"bookmarked context"}`, row
+        .url));
+      if (row.citations && JSON.parse(row.citations).length) app.cited(card, {
+        text: "Source references for this entry",
+        citations: JSON.parse(row.citations)
+      });
+      card.append(label, app.button("Save note", async () => {
+        await app.api(`/api/notebook/${row.id}`, {
+          method: "PUT",
+          body: {
+            body: body.value
+          }
+        });
+        await notes(target);
+      }), app.button("Delete entry", async () => {
+        if (!confirm("Delete this personal notebook entry?")) return;
+        await app.api(`/api/notebook/${row.id}`, {
+          method: "DELETE"
+        });
+        await notes(target);
+      }));
+      target.append(card);
+    }
+    if (!rows.length) target.append(el("p", "No personal entries in this view."));
+  }
+  async function openNotebook(forceSearch = false) {
+    if (app.state.course && !forceSearch) return window.CoeusCourseNotebook.open();
+    $("notebook-panel").hidden = false;
+    $("note-form").hidden = !app.state.concept;
+    await notes();
+    app.state.focusAfter = "notebook-title";
+  }
+
+  function bookmark(kind, id, source = null) {
+    const concept = app.state.concept;
+    const button = app.button("Bookmark", async () => {
+      await app.api(`/api/concepts/${concept}/notebook`, {
+        method: "POST",
+        body: {
+          kind: "bookmark",
+          anchor_kind: kind,
+          anchor_id: String(id),
+          ...(source ? {
+            source_id: source.source_id,
+            page: source.page,
+            quote: source.quote
+          } : {})
+        }
+      });
+      await window.CoeusCourseNotebook.refreshEntries();
+      button.textContent = "Bookmarked";
+      button.disabled = true;
+    });
+    button.setAttribute("aria-label",
+      `Bookmark this ${kind === "message" ? "discussion message" : kind === "source" ? "source quotation" : "lesson passage"}`
+    );
+    return button;
+  }
+
+  function svgNode(tag, attrs = {}, text) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function plot(points, spec) {
+    const svg = svgNode("svg", {
+      viewBox: "0 0 640 300",
+      role: "img",
+      "aria-label": spec.alternative
+    });
+    svg.append(svgNode("title", {}, spec.title));
+    const xs = points.map(p => p.x),
+      ys = points.map(p => p.y),
+      xmin = Math.min(...xs),
+      xspan = Math.max(...xs) - xmin || 1,
+      ymin = Math.min(0, ...ys),
+      yspan = Math.max(...ys) - ymin || 1;
+    svg.append(svgNode("path", {
+      d: "M55 20V250H620",
+      class: "plot-axis",
+      fill: "none"
+    }));
+    const positions = points.map(p => ({
+      x: 55 + (p.x - xmin) / xspan * 550,
+      y: 250 - (p.y - ymin) / yspan * 220
+    }));
+    svg.append(svgNode("path", {
+      d: positions.map((p, i) => `${i?"L":"M"}${p.x},${p.y}`).join(" "),
+      class: "plot-line",
+      fill: "none"
+    }));
+    for (const p of positions) svg.append(svgNode("circle", {
+      cx: p.x,
+      cy: p.y,
+      r: 4,
+      class: "plot-point"
+    }));
+    svg.append(svgNode("text", {
+      x: 55,
+      y: 285
+    }, spec.x_label), svgNode("text", {
+      x: 5,
+      y: 15
+    }, spec.y_label));
+    return svg;
+  }
+
+  function compute(tree, x) {
+    if ("number" in tree) return tree.number;
+    if (tree.variable) return x;
+    const a = tree.left ? compute(tree.left, x) : compute(tree.value, x),
+      b = tree.right ? compute(tree.right, x) : 0;
+    const ops = {
+      add: () => a + b,
+      sub: () => a - b,
+      mul: () => a * b,
+      div: () => a / b,
+      pow: () => a ** b,
+      neg: () => -a,
+      pos: () => a
+    };
+    const value = ops[tree.op]?.();
+    if (!Number.isFinite(value) || Math.abs(value) > 1e12) throw new Error(
+      "This value is outside the checked numerical range.");
+    return value;
+  }
+
+  function dataTable(points, spec) {
+    const table = el("table"),
+      head = el("tr");
+    head.append(el("th", spec.x_label), el("th", spec.y_label));
+    table.append(head);
+    for (const p of points) {
+      const row = el("tr");
+      row.append(el("td", String(p.x)), el("td", String(p.y)));
+      table.append(row);
+    }
+    return table;
+  }
+
+  function renderVisual(row) {
+    const spec = row.spec,
+      box = el("figure", undefined, "course-visual");
+    box.append(el("h3", spec.title), el("p", spec.kind === "source_page" ? "Original source page" :
+      "Generated illustration · independently checked", "fine-print"));
+    if (spec.kind === "diagram") {
+      const svg = svgNode("svg", {
+        viewBox: `0 0 660 ${Math.ceil(spec.nodes.length/3)*130+30}`,
+        role: "img",
+        "aria-label": spec.alternative
+      });
+      const pos = new Map(spec.nodes.map((n, i) => [n.id, {
+        x: (i % 3) * 215 + 15,
+        y: Math.floor(i / 3) * 130 + 20
+      }]));
+      for (const edge of spec.edges) {
+        const a = pos.get(edge.source),
+          b = pos.get(edge.target);
+        svg.append(svgNode("line", {
+          x1: a.x + 95,
+          y1: a.y + 35,
+          x2: b.x + 95,
+          y2: b.y + 35,
+          class: "plot-axis"
+        }));
+      }
+      for (const n of spec.nodes) {
+        const p = pos.get(n.id);
+        svg.append(svgNode("rect", {
+          x: p.x,
+          y: p.y,
+          width: 190,
+          height: 70,
+          rx: 9,
+          class: "diagram-node"
+        }), svgNode("text", {
+          x: p.x + 7,
+          y: p.y + 37
+        }, n.label));
+      }
+      box.append(svg);
+      const list = el("ul");
+      for (const e of spec.edges) list.append(el("li",
+        `${spec.nodes.find(n=>n.id===e.source).label} → ${spec.nodes.find(n=>n.id===e.target).label}${e.label?`: ${e.label}`:""}`
+      ));
+      box.append(list);
+    }
+    if (spec.kind === "chart") box.append(plot(spec.points, spec), dataTable(spec.points, spec));
+    if (spec.kind === "simulation") {
+      const label = el("label", spec.x_label),
+        slider = el("input"),
+        output = el("output"),
+        drawing = el("div");
+      slider.type = "range";
+      slider.min = spec.minimum;
+      slider.max = spec.maximum;
+      slider.step = (spec.maximum - spec.minimum) / 100;
+      slider.value = spec.minimum;
+      label.append(slider);
+      output.setAttribute("aria-live", "polite");
+      const update = () => {
+        try {
+          const x = Number(slider.value),
+            y = compute(row.formula, x);
+          output.textContent =
+            `${spec.x_label} = ${x.toPrecision(4)}; ${spec.y_label} = ${y.toPrecision(4)}`;
+          const points = Array.from({
+            length: 11
+          }, (_, i) => {
+            const t = spec.minimum + (spec.maximum - spec.minimum) * i / 10;
+            return {
+              x: t,
+              y: compute(row.formula, t)
+            };
+          });
+          drawing.replaceChildren(plot(points, spec), dataTable(points, spec));
+        } catch (error) {
+          output.textContent = error.message;
+        }
+      };
+      slider.addEventListener("input", update);
+      update();
+      box.append(el("p", `Relationship: ${spec.expression}`), label, output, drawing);
+    }
+    if (spec.kind === "source_page") {
+      const r = spec.caption.citations[0],
+        image = el("img");
+      image.alt = spec.alternative;
+      image.loading = "lazy";
+      image.className = "source-page-image";
+      image.src = `/api/sources/${encodeURIComponent(r.source_id)}/pages/${r.page}/image`;
+      image.addEventListener("error", () => {
+        image.hidden = true;
+        box.append(el("p",
+          "The source-page snapshot is unavailable. Use Open source page to view or attach the original PDF.",
+          "warning"));
+      });
+      box.append(image, app.button("Open source page in reference pane", () => app.showSource(r)));
+    }
+
+    box.append(el("p", spec.alternative));
+    const caption = el("figcaption");
+    app.cited(caption, spec.caption);
+    box.append(caption, el("p",
+      "A model check is a quality screen, not proof of factual correctness. Check the linked evidence.",
+      "fine-print"));
+    return box;
+  }
+  async function refreshVisuals() {
+    if (!app.state.concept || window.CoeusWorkspace.isExamMode()) return;
+    const rows = await app.api(`/api/concepts/${app.state.concept}/visuals`);
+    for (let i = 0; i < (app.state.lessonSections || []).length; i++) {
+      $("section-visuals-" + i).replaceChildren();
+    }
+    if (visualContent) visualContent.replaceChildren(el("p", rows.length ?
+      `${rows.length} checked illustration(s) embedded beside the relevant lesson passages.` :
+      "No illustrations yet. Generate visuals when a graphical explanation would help."));
+    for (const row of rows) {
+      const sections = app.state.lessonSections || [];
+      if (!sections.length) continue;
+      // Older saved visuals have no placement: use shared citation evidence.
+      let index = row.spec.section_index;
+      if (!Number.isInteger(index) || index >= sections.length) {
+        index = sections.findIndex(section => section.citations.some(c => row.spec.caption.citations
+          .some(r => r.source_id === c.source_id && r.page === c.page)));
+      }
+      $("section-visuals-" + Math.max(0, index)).append(renderVisual(row));
+    }
+  }
+
+  async function refreshEvaluations() {
+    if (!evalBox?.open || !app.state.concept) return;
+    const rows = await app.api(`/api/concepts/${app.state.concept}/evaluations`);
+    evalContent.replaceChildren();
+    for (const protocol of rows) {
+      const card = el("div", undefined, "evidence-card");
+      card.append(el("p",
+        `Delayed observation after ${protocol.delay_days} day(s). Due: ${protocol.due_at?new Date(protocol.due_at).toLocaleString():"after immediate phase"}. Active-view time: ${protocol.active_seconds===null?"not observed":`${protocol.active_seconds} seconds`}.`
+      ));
+      for (const phase of ["immediate", "delayed", "transfer"]) {
+        const result = protocol.phases[phase];
+        if (result) card.append(el("p",
+          `${phase}: ${result.score===null?(result.left?"left without an observation":"in progress"):`${Math.round(result.score*100)}%`}`
+        ));
+        else {
+          const button = app.button(`Start ${phase} observation`, async () => {
+            await window.CoeusRecovery.flush();
+            const attempt = await app.api(`/api/evaluations/${protocol.id}/${phase}/start`, {
+              method: "POST"
+            });
+            await app.renderExam(attempt);
+          });
+          button.disabled = phase === "delayed" ? (!protocol.due_at || new Date(protocol.due_at) >
+            new Date()) : phase === "transfer" ? !protocol.phases.delayed?.submitted_at : false;
+          card.append(button);
+        }
+      }
+      card.append(el("p", protocol.notice, "fine-print"));
+      evalContent.append(card);
+    }
+    if (!rows.length) evalContent.append(el("p",
+      "No evaluation protocol. Generate one only if you want to measure later recall and transfer."
+    ));
+  }
+
+  function lessonTools(parent) {
+    visualBox = el("details", undefined, "lesson-quality");
+    visualBox.append(el("summary", "Visual explanations"));
+    const controls = el("div");
+    controls.append(app.button("Generate checked visuals (uses API)", async () => {
+      await app.saveConnection();
+      await app.api(`/api/jobs/visuals/${app.state.concept}`, {
+        method: "POST"
+      });
+      /* Generation stays in the background until the learner opens its panel. */
+      await window.CoeusRecovery.loadJobs();
+    }), app.button("Load saved visuals", refreshVisuals));
+    visualContent = el("div");
+    visualBox.append(controls, visualContent);
+    visualBox.addEventListener("toggle", () => {
+      if (visualBox.open) app.run(refreshVisuals);
+    });
+    parent.append(visualBox);
+    evalBox = el("details", undefined, "lesson-quality");
+    evalBox.append(el("summary", "Optional learning evaluation"), el("p",
+      "Separate, single-use immediate, delayed and transfer checks. They do not unlock lessons or prove that this tool caused improvement. Generation uses several API calls.",
+      "fine-print"));
+    const label = el("label", "Days before delayed recall"),
+      days = el("input");
+    days.type = "number";
+    days.min = 1;
+    days.max = 60;
+    days.value = 3;
+    label.append(days);
+    evalContent = el("div");
+    evalBox.append(label, app.button("Prepare opt-in evaluation (uses API)", async () => {
+      await app.saveConnection();
+      await app.api(`/api/jobs/evaluations/${app.state.concept}`, {
+        method: "POST",
+        body: {
+          delay_days: Number(days.value)
+        }
+      });
+      /* Generation stays in the background until the learner opens its panel. */
+      await window.CoeusRecovery.loadJobs();
+    }), app.button("Refresh evaluation", refreshEvaluations), evalContent);
+    evalBox.addEventListener("toggle", () => {
+      if (evalBox.open) app.run(refreshEvaluations);
+    });
+    parent.append(evalBox);
+  }
+  async function heartbeat() {
+    const current = Date.now(),
+      seconds = Math.min(30, Math.floor((current - lastSample) / 1000));
+    lastSample = current;
+    if (!timing || !app.state.concept || document.visibilityState === "hidden" || document.hasFocus?.
+      () === false || current - lastActivity > 60000 || $("settings-dialog").open) return;
+    let session = sessions.get(app.state.concept);
+    if (!session) {
+      session = {
+        id: crypto.randomUUID(),
+        sequence: 0
+      };
+      sessions.set(app.state.concept, session);
+    }
+    await app.api(`/api/concepts/${app.state.concept}/study-time`, {
+      method: "POST",
+      body: {
+        session_id: session.id,
+        sequence: ++session.sequence,
+        seconds
+      }
+    });
+  }
+  async function resumeTime() {
+    const value = await app.api("/api/study-time/settings");
+    timing = value.enabled;
+    $("measure-study-time").checked = timing;
+  }
+
+  function beginTime() {
+    lastSample = Date.now();
+    if (timing) heartbeat().catch(() => {});
+  }
+
+  function init(options) {
+    app = options;
+    $("pdf").addEventListener("change", () => pick($("pdf")));
+    $("pdf-folder").addEventListener("change", () => pick($("pdf-folder")));
+    $("preview-import").addEventListener("click", () => app.run(previewImport));
+    $("open-notebook").addEventListener("click", () => app.run(openNotebook));
+    $("close-notebook").addEventListener("click", () => {
+      $("notebook-panel").hidden = true;
+      $("open-notebook").focus();
+    });
+    $("search-form").addEventListener("submit", event => {
+      event.preventDefault();
+      app.run(async () => {
+        const rows = await app.api(
+          `/api/search?q=${encodeURIComponent($("search-query").value)}${app.state.course?`&course_id=${encodeURIComponent(app.state.course.id)}`:""}`
+          );
+        $("search-results").replaceChildren();
+        for (const row of rows) {
+          const card = el("div", undefined, "evidence-card");
+          card.append(app.link(`${row.title} · ${row.kind}`, row.url), el("p", row.snippet));
+          $("search-results").append(card);
+        }
+        if (!rows.length) $("search-results").append(el("p", "No matching unlocked material."));
+      });
+    });
+    $("note-form").addEventListener("submit", event => {
+      event.preventDefault();
+      app.run(async () => {
+        if (!app.state.concept) throw new Error("Open a lesson first.");
+        await app.api(`/api/concepts/${app.state.concept}/notebook`, {
+          method: "POST",
+          body: {
+            kind: "note",
+            body: $("note-body").value
+          }
+        });
+        $("note-body").value = "";
+        await notes();
+      });
+    });
+    $("measure-study-time").addEventListener("change", () => app.run(async () => {
+      const value = await app.api("/api/study-time/settings", {
+        method: "PUT",
+        body: {
+          enabled: $("measure-study-time").checked
+        }
+      });
+      timing = value.enabled;
+      lastActivity = Date.now();
+      beginTime();
+    }));
+    for (const name of ["keydown", "pointerdown", "scroll"]) document.addEventListener?.(name, () => {
+      lastActivity = Date.now();
+    }, true);
+    document.addEventListener?.("visibilitychange", () => {
+      lastSample = Date.now();
+    });
+    setInterval(() => heartbeat().catch(() => {}), 15000);
+  }
+  return {
+    init,
+    startImport,
+    bookmark,
+    openNotebook,
+    openSearch: () => openNotebook(true),
+    courseEntries: () => notes($("course-notebook-entries")),
+    lessonTools,
+    refreshVisuals,
+    refreshEvaluations,
+    resumeTime,
+    beginTime
+  };
+})();

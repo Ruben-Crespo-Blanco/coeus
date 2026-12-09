@@ -6,3 +6,5 @@ pypdf>=5,<7
 python-multipart>=0.0.18,<1
 python-dotenv>=1,<2
 keyring>=25,<26
+pypdfium2>=5.15,<6
+pillow>=13,<14

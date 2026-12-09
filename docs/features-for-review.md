@@ -1,9 +1,10 @@
 # Essential feature candidates for review
 
-Status: **F01, F02, and F05 accepted by the user. Section 2 is implemented pending
-manual validation, including rendered browser and screen-reader checks for F06.
-F19 visual course explanations is approved for Section 4.** See the [four-section implementation
-plan and validation checklist](implementation-sections.md) and [changelog](../CHANGELOG.md).
+Status: **All manual implementation sections and follow-ups were validated and
+accepted by the user on 10 December 2026.** This includes F06's manual checklist;
+browser/assistive-technology configuration details were not supplied. Historical
+agent automation limitations remain documented. See the [implementation acceptance
+record](implementation-sections.md) and [changelog](../CHANGELOG.md).
 
 Approved: F01–F12 (F03 subject to mandatory anti-gaming conditions), F14–F15,
 F16A, and F17–F19. F13 is reserved for future course managers; the student editor
@@ -56,7 +57,7 @@ estimates, not time estimates.
 | F16A | P2 | M | Multiple PDFs or a PDF folder as one course input | Approved alternative |
 | F17 | P2 | M | A simple local launcher and setup check | Approved |
 | F18 | P2 | L | Measure delayed recall, transfer, and study efficiency | Approved |
-| F19 | P2 | L | Visual and interactive course explanations | Approved; Section 4 |
+| F19 | P2 | L | Visual and interactive course explanations | Implemented; user-validated 10 December 2026 |
 
 ## P0: dependable daily use
 
@@ -203,7 +204,7 @@ provides an [online backup API](https://www.sqlite.org/backup.html).
 ### F06 — Verified accessibility and browser usability
 
 **Existing foundation:** responsive layouts, keyboard-friendly native controls,
-labels, themes, and reading preferences exist; real-browser validation is incomplete.
+labels, themes, and reading preferences exist; its manual checklist is now accepted by the user (10 December 2026); test configuration details are not recorded.
 
 **Proposed first version:** validate the main study flow with keyboard-only use,
 screen readers, zoom/reflow, small screens, and light/dark contrast. Improve focus
@@ -568,3 +569,22 @@ The accessibility proposal uses the
 proposal references [SQLite's backup API](https://www.sqlite.org/backup.html).
 References were checked on 8 December 2026. No external service, price, or vendor
 choice is approved by including it in this document.
+
+
+## Section 4 implementation boundary
+
+The approved local first version is implemented and user-validated; see the [manual checklist](implementation-sections.md#section-4-manual-validation)
+and acceptance record. F14 includes unlocked-only contextual search, cited snapshots,
+personal notes, and explicit Markdown export. F15 provides a safe MathML subset,
+code, lists, and tables with literal fallback and no execution. F16A supports up
+to 20 PDFs, 20 MB/file, 40 MB total, with no total course text/page or 48-lesson ceiling; ordered versioned manifests preserve each original source/page identity.
+F17 supplies readiness checks and a local launcher, with manual setup/update and
+backup/rollback instructions. F18 supplies single-use, independently checked
+immediate/delayed/transfer forms, separate from mastery, optional active-view time,
+and an explicit deidentified report. It does not establish causal improvement.
+F19 uses independently checked data specifications for diagrams, charts and bounded
+arithmetic interactives, or retained original PDF page snapshots inline beside relevant passages, with a
+third reference pane for PDF browsing. It has no
+raster image-provider integration or automatic figure interpretation. Original F16
+and manager-only F13 remain deferred. The manual accessibility checklist, including native PDF and mathematical notation,
+is included in the user's acceptance. No formal conformance claim is made.

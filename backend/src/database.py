@@ -88,6 +88,77 @@ CREATE TABLE IF NOT EXISTS content_revisions (
     original TEXT NOT NULL, replacement TEXT NOT NULL, verification TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS learning_gaps (
+    id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    label TEXT NOT NULL, explanation TEXT NOT NULL, kind TEXT NOT NULL,
+    status TEXT NOT NULL, annotation TEXT NOT NULL DEFAULT '', disputed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_modes (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gap_evidence (
+    id TEXT PRIMARY KEY, gap_id TEXT NOT NULL REFERENCES learning_gaps(id) ON DELETE CASCADE,
+    concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, reference TEXT NOT NULL, snapshot TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(gap_id, kind, reference)
+);
+CREATE TABLE IF NOT EXISTS review_deferrals (
+    concept_id TEXT PRIMARY KEY REFERENCES concepts(id) ON DELETE CASCADE,
+    deferred INTEGER NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS course_policies (
+    course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+    source_policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_assets (
+    source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+    pdf TEXT NOT NULL, sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_settings (
+    scope TEXT PRIMARY KEY, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+    owner_id TEXT, course_id TEXT, operation TEXT NOT NULL, generation_id TEXT,
+    status TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cost REAL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_scope ON usage_events(scope, created_at);
+CREATE TABLE IF NOT EXISTS imports (
+    id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notebook (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, anchor_kind TEXT NOT NULL, anchor_id TEXT NOT NULL,
+    source_id TEXT REFERENCES sources(id) ON DELETE CASCADE, page INTEGER,
+    quote TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    citations TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS course_notebooks (
+    course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+    body TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1), updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS visuals (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    data TEXT NOT NULL, audit TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS evaluations (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    delay_days INTEGER NOT NULL, banks TEXT NOT NULL, audit TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS evaluation_attempts (
+    attempt_id TEXT PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,
+    evaluation_id TEXT NOT NULL REFERENCES evaluations(id) ON DELETE CASCADE,
+    phase TEXT NOT NULL, UNIQUE(evaluation_id, phase)
+);
+CREATE TABLE IF NOT EXISTS study_sessions (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    last_seen TEXT NOT NULL, seconds INTEGER NOT NULL, sequence INTEGER NOT NULL
+);
 """
 
 
@@ -105,7 +176,7 @@ class Database:
             with sqlite3.connect(self.path) as source:
                 version = source.execute("PRAGMA user_version").fetchone()[0]
                 if (
-                    version < 3
+                    version < 6
                     and source.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='courses'"
                     ).fetchone()
@@ -113,12 +184,25 @@ class Database:
                     directory = self.path.parent / "backups"
                     directory.mkdir(exist_ok=True)
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-                    with sqlite3.connect(
-                        directory / f"before-section-{1 if version < 2 else 2}-{stamp}.sqlite3"
-                    ) as destination:
+                    prefix = (
+                        "before-course-notebook"
+                        if version == 5
+                        else f"before-section-{1 if version < 2 else 2 if version < 3 else 3 if version < 4 else 4}"
+                    )
+                    with sqlite3.connect(directory / f"{prefix}-{stamp}.sqlite3") as destination:
                         source.backup(destination)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            if "citations" not in {r[1] for r in connection.execute("PRAGMA table_info(notebook)")}:
+                connection.execute(
+                    "ALTER TABLE notebook ADD COLUMN citations TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "currency" not in {
+                r[1] for r in connection.execute("PRAGMA table_info(usage_events)")
+            }:
+                connection.execute(
+                    "ALTER TABLE usage_events ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'"
+                )
             attempt_columns = {row[1] for row in connection.execute("PRAGMA table_info(attempts)")}
             if "cancelled_at" not in attempt_columns:
                 connection.execute("ALTER TABLE attempts ADD COLUMN cancelled_at TEXT")
@@ -167,7 +251,7 @@ class Database:
                             course["id"],
                         ),
                     )
-            connection.execute("PRAGMA user_version = 3")
+            connection.execute("PRAGMA user_version = 6")
 
     @contextmanager
     def connect(self):

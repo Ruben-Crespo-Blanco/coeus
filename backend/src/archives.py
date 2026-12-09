@@ -1,5 +1,6 @@
 """Versioned learning archives, transactional restore, and reversible course deletion."""
 
+import base64
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ from backend.src.pedagogy import require_study_access
 
 TABLES = (
     "courses",
+    "course_notebooks",
     "sources",
     "concepts",
     "attempts",
@@ -26,6 +28,17 @@ TABLES = (
     "assessment_items",
     "content_reports",
     "content_revisions",
+    "message_modes",
+    "learning_gaps",
+    "gap_evidence",
+    "review_deferrals",
+    "course_policies",
+    "source_assets",
+    "notebook",
+    "visuals",
+    "evaluations",
+    "evaluation_attempts",
+    "study_sessions",
 )
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 JSON_FIELDS = {
@@ -48,6 +61,10 @@ JSON_FIELDS = {
     "assessment_items": ("question", "audit"),
     "content_reports": ("snapshot", "outcome"),
     "content_revisions": ("original", "replacement", "verification"),
+    "gap_evidence": ("snapshot",),
+    "visuals": ("data", "audit"),
+    "evaluations": ("banks", "audit"),
+    "notebook": ("citations",),
 }
 
 
@@ -77,13 +94,14 @@ def export_archive(database):
         }
     finally:
         snapshot.close()
+    data["app_state"] = [r for r in data["app_state"] if r["key"] != "study-time-consent"]
     content = encode(data).encode("utf-8")
     if len(content) > MAX_ARCHIVE_BYTES:
         raise DomainError("This library exceeds the prototype's 100 MB archive limit.", 413)
     manifest = {
         "format": "coeus-learning-archive",
         "version": 1,
-        "schema_version": 3,
+        "schema_version": 6,
         "created_at": now(),
         "sha256": hashlib.sha256(content).hexdigest(),
         "credentials_included": False,
@@ -107,15 +125,37 @@ def decode_archive(database, raw):
         if (
             manifest.get("format") != "coeus-learning-archive"
             or manifest.get("version") != 1
-            or manifest.get("schema_version") not in {2, 3}
+            or manifest.get("schema_version") not in {2, 3, 4, 5, 6}
         ):
             raise ValueError("Unsupported format")
         if manifest.get("sha256") != hashlib.sha256(content).hexdigest():
             raise ValueError("Checksum mismatch")
         data = json.loads(content)
+        if manifest["schema_version"] < 6:
+            data.setdefault("course_notebooks", [])
         if manifest["schema_version"] == 2:
             for table in ("assessment_items", "content_reports", "content_revisions"):
                 data.setdefault(table, [])
+        if manifest["schema_version"] in {2, 3}:
+            for table in (
+                "learning_gaps",
+                "gap_evidence",
+                "review_deferrals",
+                "course_policies",
+                "source_assets",
+                "message_modes",
+            ):
+                data.setdefault(table, [])
+        if manifest["schema_version"] in {2, 3, 4}:
+            for table in (
+                "notebook",
+                "visuals",
+                "evaluations",
+                "evaluation_attempts",
+                "study_sessions",
+            ):
+                data.setdefault(table, [])
+        data["app_state"] = [r for r in data["app_state"] if r.get("key") != "study-time-consent"]
         if set(data) != set(TABLES):
             raise ValueError("Unexpected tables")
         with database.connect() as connection:
@@ -138,6 +178,19 @@ def decode_archive(database, raw):
                             json.loads(row[field])
                     if table == "messages" and row["role"] == "assistant":
                         json.loads(row["body"])
+                    if table == "source_assets":
+                        raw_pdf = base64.b64decode(row["pdf"], validate=True)
+                        if (
+                            len(raw_pdf) > 20 * 1024 * 1024
+                            or not raw_pdf.startswith(b"%PDF-")
+                            or hashlib.sha256(raw_pdf).hexdigest() != row["sha256"]
+                        ):
+                            raise ValueError("Invalid PDF asset")
+                    if table == "course_policies" and row["source_policy"] not in {
+                        "supplement",
+                        "uploaded_only",
+                    }:
+                        raise ValueError("Invalid source policy")
                     if table == "jobs":
                         if row["kind"] not in {
                             "course",
@@ -145,8 +198,25 @@ def decode_archive(database, raw):
                             "tutor",
                             "quality",
                             "review",
+                            "visuals",
+                            "evaluation",
                         } or set(json.loads(row["config"])) - {"provider", "model", "base_url"}:
                             raise ValueError("Invalid job configuration")
+                    if table == "visuals":
+                        from backend.src.visuals import Visual, VisualAudit
+
+                        Visual.model_validate_json(row["data"])
+                        VisualAudit.model_validate_json(row["audit"])
+                    if table == "course_notebooks":
+                        from backend.src.notebook import CourseNoteEdit
+
+                        CourseNoteEdit.model_validate(
+                            {"body": row["body"], "revision": row["revision"]}
+                        )
+                    if table == "evaluations":
+                        from backend.src.evaluation import EvaluationBank
+
+                        EvaluationBank.model_validate_json(row["banks"])
         # Stage a fresh database: never attach or execute a user-supplied SQL database.
         stage = Database(database.path.parent / "restores" / f"check-{uuid4().hex}.sqlite3")
         stage.initialize()
@@ -230,9 +300,15 @@ def restore_archive(database, identifier):
         connection.execute("BEGIN IMMEDIATE")
         require_idle(connection)
         connection.execute("PRAGMA defer_foreign_keys = ON")
+        consent = connection.execute(
+            "SELECT * FROM app_state WHERE key='study-time-consent'"
+        ).fetchone()
         for table in reversed(TABLES):
             connection.execute(f"DELETE FROM {table}")
         insert_data(connection, data)
+        connection.execute("DELETE FROM imports")
+        if consent:
+            connection.execute("INSERT OR REPLACE INTO app_state VALUES (?,?,?)", tuple(consent))
         if connection.execute("PRAGMA foreign_key_check").fetchall():
             raise DomainError(
                 "Restore failed its final integrity check. Your current library was preserved."

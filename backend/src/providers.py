@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from backend.src.errors import ContentValidationError, DomainError
 from backend.src.observability import event
+from backend.src.usage import current_meter, output_budget
 from backend.src.work_context import stream
 
 Output = TypeVar("Output", bound=BaseModel)
@@ -185,12 +186,20 @@ class HTTPProvider:
                 and self.config.model in MODEL_SUGGESTIONS["deepseek"]
             ):
                 payload.update({"thinking": {"type": "disabled"}, "max_tokens": 16000})
+        meter = current_meter.get()
+        if output_budget.get() is not None:
+            payload[
+                "max_completion_tokens" if self.config.provider == "openai" else "max_tokens"
+            ] = output_budget.get()
+        ticket = meter.begin(self.config) if meter else None
         try:
             async with httpx.AsyncClient(timeout=180, transport=self.transport) as client:
                 callback = stream.get()
                 if callback:
                     callback("")
                     payload["stream"] = True
+                    if self.config.provider in {"openai", "deepseek"}:
+                        payload["stream_options"] = {"include_usage": True}
                     async with client.stream(
                         "POST", self.base_url.rstrip("/") + path, headers=headers, json=payload
                     ) as response:
@@ -210,6 +219,8 @@ class HTTPProvider:
                     )
                     response.raise_for_status()
                     data = response.json()
+            if meter:
+                meter.finish(ticket, data.get("usage"))
             event(
                 "provider.response",
                 provider=self.config.provider,
@@ -251,9 +262,12 @@ class HTTPProvider:
         except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError):
             # Do not expose provider response bodies: they can contain credentials or source data.
             raise DomainError("Could not read the model provider response.", 502) from None
+        finally:
+            if meter:
+                meter.finish(ticket)
 
     async def _collect_stream(self, response, callback):
-        text, finish = "", None
+        text, finish, usage = "", None, {}
         async for line in response.aiter_lines():
             if not line.startswith("data:"):
                 continue
@@ -263,6 +277,9 @@ class HTTPProvider:
             if not raw:
                 continue
             data = json.loads(raw)
+            usage.update(data.get("usage") or {})
+            if data.get("type") == "message_start":
+                usage.update(data.get("message", {}).get("usage") or {})
             if data.get("error") or data.get("type") == "error":
                 raise DomainError(
                     "The provider reported an error while streaming. Your saved message can be retried.",
@@ -287,8 +304,15 @@ class HTTPProvider:
                 text += chunk
                 callback(text)
         if self.config.provider == "anthropic":
-            return {"stop_reason": finish, "content": [{"type": "text", "text": text}]}
-        return {"choices": [{"finish_reason": finish, "message": {"content": text}}]}
+            return {
+                "stop_reason": finish,
+                "content": [{"type": "text", "text": text}],
+                "usage": usage,
+            }
+        return {
+            "choices": [{"finish_reason": finish, "message": {"content": text}}],
+            "usage": usage,
+        }
 
     def _provider_error(self, response):
         """Classify provider diagnostics without reflecting arbitrary private response text."""

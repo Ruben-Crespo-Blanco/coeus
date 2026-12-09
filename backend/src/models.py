@@ -11,6 +11,7 @@ class StrictModel(BaseModel):
 
 class Citation(StrictModel):
     source_id: str = ""
+    source_title: str = Field(default="", max_length=500)
     page: int = Field(default=1, ge=1)
     quote: str = Field(default="", max_length=500)
     excerpt_id: str | None = None
@@ -43,7 +44,7 @@ class ChapterPlan(StrictModel):
 class CoursePlan(StrictModel):
     title: str = Field(min_length=1, max_length=200)
     summary: str = Field(min_length=1, max_length=3000)
-    chapters: list[ChapterPlan] = Field(min_length=1, max_length=8)
+    chapters: list[ChapterPlan] = Field(min_length=1)
 
 
 class CitedText(StrictModel):
@@ -108,10 +109,17 @@ class TutorReply(CitedText):
     issues: list[CitedText] = Field(default_factory=list, max_length=5)
 
 
+class GapHypothesis(StrictModel):
+    label: str = Field(min_length=1, max_length=160)
+    explanation: str = Field(min_length=1, max_length=1500)
+    related_gap_ids: list[str] = Field(default_factory=list, max_length=8)
+
+
 class Understanding(StrictModel):
     demonstrated: list[Literal["explain", "apply", "reason"]] = Field(max_length=3)
     remaining_gaps: list[str] = Field(max_length=8)
     summary: str = Field(min_length=1, max_length=2500)
+    hypotheses: list[GapHypothesis] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def unique_demonstrations(self):
@@ -144,6 +152,7 @@ class AssessmentAudit(StrictModel):
 class TutorMessage(StrictModel):
     text: str = Field(min_length=1, max_length=6000)
     client_id: str | None = Field(default=None, min_length=1, max_length=100)
+    mode: Literal["auto", "brief", "example", "challenge"] = "auto"
 
 
 class ExamRequest(StrictModel):

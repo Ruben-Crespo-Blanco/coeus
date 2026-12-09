@@ -21,6 +21,9 @@ def course_detail(database, course_id):
         ).fetchone()
         if not course:
             raise DomainError("Course not found.", 404)
+        policy = connection.execute(
+            "SELECT source_policy FROM course_policies WHERE course_id=?", (course_id,)
+        ).fetchone()
         concepts = connection.execute(
             "SELECT * FROM concepts WHERE course_id = ? ORDER BY position", (course_id,)
         ).fetchall()
@@ -39,6 +42,7 @@ def course_detail(database, course_id):
     return {
         "id": course_id,
         "goal": course["goal"],
+        "source_policy": policy[0] if policy else "supplement",
         "created_at": course["created_at"],
         "plan": plan,
         "progress": progress,
@@ -90,6 +94,7 @@ def public_attempt(attempt):
         "scope": attempt["scope"],
         "scope_id": attempt["scope_id"],
         "purpose": attempt["purpose"],
+        "evaluation": attempt["purpose"].startswith("evaluation_"),
         "threshold": attempt["threshold"],
         "instructions": "Select every correct option. Exact-set scoring; no partial credit. Reasoning helps your tutor but does not affect the score.",
         "questions": [
@@ -223,6 +228,35 @@ def submit_exam(database, settings, attempt_id, submission):
             }
             feedback.append(item)
             by_concept[question["concept_id"]].append(item)
+        if attempt["purpose"].startswith("evaluation_"):
+            score = sum(item["correct"] for item in feedback) / len(feedback)
+            result = {
+                "attempt_id": attempt_id,
+                "evaluation": True,
+                "phase": attempt["purpose"][11:],
+                "score": score,
+                "passed": score >= attempt["threshold"],
+                "threshold": attempt["threshold"],
+                "concepts": [
+                    {
+                        "concept_id": identifier,
+                        "score": sum(i["correct"] for i in items) / len(items),
+                        "passed": sum(i["correct"] for i in items) / len(items)
+                        >= attempt["threshold"],
+                    }
+                    for identifier, items in by_concept.items()
+                ],
+                "feedback": feedback,
+                "submitted_at": now(),
+            }
+            connection.execute(
+                "UPDATE attempts SET submitted_at=?,result=? WHERE id=?",
+                (result["submitted_at"], encode(result), attempt_id),
+            )
+            connection.execute(
+                "DELETE FROM drafts WHERE kind='test' AND target_id=?", (attempt_id,)
+            )
+            return result
         passed_concepts = []
         timestamp = datetime.now(timezone.utc)
         for concept_id, items in by_concept.items():
@@ -263,6 +297,9 @@ def submit_exam(database, settings, attempt_id, submission):
                     concept_id,
                 ),
             )
+            from backend.src.learning_support import assessed_gaps
+
+            assessed_gaps(connection, concept_id, attempt_id, items)
             passed_concepts.append(
                 {
                     "concept_id": concept_id,
@@ -322,8 +359,12 @@ def next_activity(database, course_id):
         if not concepts:
             raise DomainError("Course not found.", 404)
         # Failed items first, then due recall, then new learning. Navigation stays free.
+        deferred = {
+            r[0]
+            for r in connection.execute("SELECT concept_id FROM review_deferrals WHERE deferred=1")
+        }
         for concept in concepts:
-            if json.loads(concept["failed_questions"]):
+            if concept["id"] not in deferred and json.loads(concept["failed_questions"]):
                 return {
                     "type": "remediation",
                     "concept_id": concept["id"],
@@ -332,7 +373,10 @@ def next_activity(database, course_id):
         due = [
             c
             for c in concepts
-            if c["mastered"] and c["next_review_at"] and c["next_review_at"] <= now()
+            if c["id"] not in deferred
+            and c["mastered"]
+            and c["next_review_at"]
+            and c["next_review_at"] <= now()
         ]
         if due:
             first = min(due, key=lambda c: c["next_review_at"])
@@ -394,7 +438,7 @@ def dashboard(database, settings, course_id):
             if c["position"] < concept["position"] and not c["mastered"]
         ]
         delayed = sum(
-            a["purpose"] == "recall"
+            a["purpose"] in {"recall", "evaluation_delayed"}
             and any(c["concept_id"] == concept["id"] and c["passed"] for c in result["concepts"])
             for a, result in relevant
         )

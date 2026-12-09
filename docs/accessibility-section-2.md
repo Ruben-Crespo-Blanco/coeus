@@ -1,7 +1,10 @@
 # Section 2 accessibility validation record
 
-Status: implementation and simulated frontend checks complete; rendered browser
-and screen-reader validation pending. No WCAG conformance claim is made.
+Status: **manual checklist validated and accepted by the user on 10 December
+2026**, as part of their confirmation of all implementation sections. This records
+user acceptance; the agent did not perform additional browser/screen-reader tests.
+Browser/version, viewport/zoom and assistive-technology details were not provided.
+No WCAG conformance claim is made.
 
 ## Implemented
 
@@ -64,12 +67,11 @@ Computer Use because URL-policy enforcement is unsupported for the current
 Windows browser. No further UI actions were attempted. The isolated test server
 was stopped again. This is an environment limitation, not a missing user approval.
 
-Outstanding: rendered keyboard navigation, native focus/dialog behavior, screen
-reader output, zoom/reflow, and supported-browser checks. Use
-[the Section 2 checklist](implementation-sections.md#section-2-manual-validation)
-and record completed browser/assistive-technology checks below before marking
-F06 manually accepted.
+The user subsequently validated all manual implementation sections, including
+[the Section 2 checklist](implementation-sections.md#section-2-manual-validation),
+on 10 December 2026. F06 is recorded as manually accepted. The tool limitations
+above describe the agent's historical check attempts, not pending user acceptance.
 
 | Browser / version | Viewport / zoom | Assistive technology | Result |
 | --- | --- | --- | --- |
-| Pending | Pending | Pending | Not yet verified |
+| Not specified by user | Not specified by user | Not specified by user | Manual checklist user-validated and accepted, 10 December 2026 |

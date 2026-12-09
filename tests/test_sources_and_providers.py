@@ -58,14 +58,13 @@ def test_external_evidence_survives_tutoring_and_remediation(tmp_path, found):
         assert "remediation" in client.post(f"/api/concepts/{first}/lesson").json()
 
 
-def test_pdf_extraction_rejects_bad_encrypted_scanned_and_oversized_content(tmp_path):
+def test_pdf_extraction_rejects_bad_encrypted_scanned_content(tmp_path):
     settings = Settings(data_dir=tmp_path)
     assert TEXT in extract_pdf(make_pdf(), settings)["1"]
     for data in [b"not a PDF", b"%PDF-broken", make_pdf(encrypted=True), make_pdf(blank=True)]:
         with pytest.raises(DomainError):
             extract_pdf(data, settings)
-    with pytest.raises(DomainError, match="too much text"):
-        extract_pdf(make_pdf(), Settings(data_dir=tmp_path, max_source_chars=10))
+    assert len(extract_pdf(make_pdf(TEXT * 2000), settings)["1"]) > 120_000
 
 
 def test_invalid_citation_is_rejected_without_saving_lesson(harness, course):

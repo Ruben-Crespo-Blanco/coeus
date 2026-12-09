@@ -48,22 +48,53 @@
     scrollTo("new-course");
     $("pdf").focus();
   });
+  const paneDefinitions = [
+    {name: "content", control: "toggle-content", id: "content-window"},
+    {name: "chat", control: "toggle-chat", id: "chat-window"},
+    {name: "reference", control: "toggle-reference", id: "reference-window"},
+    {name: "notebook", control: "toggle-notebook", id: "course-notebook-window"}
+  ];
   function updatePanes() {
-    for (const [control, pane] of [["toggle-content", "content-window"], ["toggle-chat", "chat-window"]]) $(control).setAttribute("aria-expanded", String($(pane).open));
-    if (!examMode) write("coeus.panels", {content: $("content-window").open, chat: $("chat-window").open});
+    const visible = paneDefinitions.filter(pane => $(pane.id).open);
+    $("study-grid").dataset.openPanes = String(visible.length);
+    $("study-grid").dataset.paneSet = visible.map(pane => pane.name).join(" ");
+    $("panes-empty").hidden = examMode || visible.length > 0;
+    for (const pane of paneDefinitions) {
+      $(pane.id).dataset.lastOpen = String(pane === visible[visible.length - 1]);
+      $(pane.control).setAttribute("aria-expanded", String($(pane.id).open));
+      $(pane.id).hidden = examMode || !$(pane.id).open;
+      $(pane.control).disabled = examMode;
+    }
+    if (!examMode) write("coeus.panels", Object.fromEntries(paneDefinitions.map(pane => [pane.name, $(pane.id).open])));
   }
   const panels = read("coeus.panels");
-  if (typeof panels?.content === "boolean") $("content-window").open = panels.content;
-  if (typeof panels?.chat === "boolean") $("chat-window").open = panels.chat;
-  for (const [control, pane] of [["toggle-content", "content-window"], ["toggle-chat", "chat-window"]]) {
-    $(control).addEventListener("click", () => {if (!examMode) $(pane).open = !$(pane).open; updatePanes();});
-    $(pane).addEventListener("toggle", updatePanes);
+  for (const pane of paneDefinitions) {
+    if (typeof panels?.[pane.name] === "boolean") $(pane.id).open = panels[pane.name];
+    $(pane.control).addEventListener("click", () => {
+      if (examMode) return;
+      $(pane.id).open = !$(pane.id).open;
+      updatePanes();
+    });
+    $(pane.id).addEventListener("toggle", () => {
+      const hadFocus = $(pane.id).contains?.(document.activeElement);
+      updatePanes();
+      if (hadFocus && !$(pane.id).open && !examMode) $(pane.control).focus();
+    });
+  }
+  function openPane(name) {
+    if (examMode) return;
+    const pane = paneDefinitions.find(pane => pane.name === name);
+    if (!pane) return;
+    $(pane.id).open = true;
+    updatePanes();
   }
   updatePanes();
   function setExamMode(active) {
     if (active === examMode) return;
-    const blocked = ["library-sidebar", "course-panel", "study-tools", "study-grid", "source-panel", "history-panel", "generation-panel", "jobs-panel", "learning-dashboard", "empty"];
+    const blocked = ["library-sidebar", "course-panel", "study-tools", "study-grid", "source-panel", "history-panel", "generation-panel", "jobs-panel", "learning-dashboard", "review-panel", "notebook-panel", "reference-window", "course-notebook-window", "panes-empty", "empty"];
     if (active) {
+      $("source-content").replaceChildren();
+      $("lesson").querySelectorAll?.("iframe, img.source-page-image").forEach(frame=>frame.remove());
       visibility = new Map(blocked.map(id => [id, $(id).hidden]));
       dialog.close();
       $("library-tools-dialog").close();
@@ -75,6 +106,7 @@
     examMode = active;
     document.body.dataset.exam = active ? "active" : "idle";
     $("open-settings").disabled = active;
+    updatePanes();
   }
   function focus(id) {
     const node = $(id);
@@ -82,5 +114,5 @@
     node.setAttribute("tabindex", "-1"); node.focus();
   }
   function scrollTo(id) {$(id).scrollIntoView({behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start"});}
-  window.CoeusWorkspace = {setExamMode, isExamMode: () => examMode, applyAppearance: apply, normalizeAppearance: normalize, focus, scrollTo};
+  window.CoeusWorkspace = {openPane, setExamMode, isExamMode: () => examMode, applyAppearance: apply, normalizeAppearance: normalize, focus, scrollTo};
 })();

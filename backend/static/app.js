@@ -30,7 +30,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, {...options, headers});
   if (response.status === 204) return null;
   const data = await response.json();
-  if (!response.ok) throw new Error((typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data)) + (data.request_id ? `\nRequest reference: ${data.request_id}` : ""));
+  if (!response.ok) {const error = new Error((typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data)) + (data.request_id ? `\nRequest reference: ${data.request_id}` : ""));error.status=response.status;throw error;}
   return data;
 }
 
@@ -80,10 +80,10 @@ function warnings(parent, items) {
 }
 
 function cited(parent, content) {
-  parent.append(element("div", naturalTutorText(content.text), "prose"));
+  parent.append(window.CoeusRender.render(naturalTutorText(content.text)));
   const links = element("div", undefined, "citations");
   for (const reference of content.citations || []) {
-    const link = button(`Source · p. ${reference.page}`, () => showSource(reference), "citation");
+    const link = button(`${reference.source_title || "Source"} · p. ${reference.page}`, () => showSource(reference), "citation");
     link.title = reference.quote;
     links.append(link);
   }
@@ -98,6 +98,7 @@ function issues(parent, items) {
   for (const issue of items || []) {
     const box = element("div", undefined, "warning");
     cited(box, issue);
+    if (issue.citations?.length > 1) box.append(button("Compare cited evidence", () => window.CoeusStudy.compare(issue)));
     parent.append(box);
   }
 }
@@ -129,6 +130,7 @@ async function chooseCourse(id) {
 
 async function loadCourse(id = state.course.id) {
   state.course = await api(`/api/courses/${id}`);
+  await window.CoeusCourseNotebook.courseChanged();
   const {plan, progress} = state.course;
   $("empty").hidden = true;
   $("course-panel").hidden = false;
@@ -142,6 +144,7 @@ async function loadCourse(id = state.course.id) {
   $("course-summary").hidden = lessonPage;
   $("course-warnings").replaceChildren();
   warnings($("course-warnings"), plan.warnings);
+  if (state.course.source_policy === "uploaded_only") $("course-warnings").append(element("p", "Source policy: uploaded sources only.", "fine-print"));
   const values = Object.values(progress);
   const due = values.filter(item => item.next_review_at && new Date(item.next_review_at) <= new Date()).length;
   $("progress").textContent = `${values.filter(item => item.mastered).length} of ${values.length} lessons completed · ${due} ready for recall`;
@@ -208,15 +211,23 @@ async function displayLesson(lesson) {
     issues(box, lesson.remediation.issues);
     $("lesson").append(box);
   }
+  state.lessonSections = lesson.sections;
   for (const [index, section] of lesson.sections.entries()) {
     const box = element("div", undefined, "lesson-section");
     box.append(element("h3", section.title));
     cited(box, section);
+    box.id=`passage-${index}`;
+    const illustrations = element("div"); illustrations.id = `section-visuals-${index}`; box.append(illustrations);
+    box.append(window.CoeusLibrary.bookmark("lesson",index));
     box.append(window.CoeusQuality.reportButton("lesson", index, state.concept));
     $("lesson").append(box);
   }
   issues($("lesson"), lesson.issues);
   await window.CoeusQuality.lessonTools($("lesson"));
+  window.CoeusStudy.lessonTools($("lesson"));
+  window.CoeusLibrary.lessonTools($("lesson"));
+  await window.CoeusLibrary.refreshVisuals();
+  window.CoeusReference.setLesson(lesson);
   $("conversation").replaceChildren();
   await restoreConversation(lesson);
   await loadCourse();
@@ -224,13 +235,14 @@ async function displayLesson(lesson) {
   $("recall-button").disabled = !(status.mastered && status.next_review_at && new Date(status.next_review_at) <= new Date());
   window.CoeusWorkspace.scrollTo("lesson-panel");
   await window.CoeusRecovery.lessonOpened();
+  window.CoeusLibrary.beginTime();
   if (state.busy) state.focusAfter = $("reading-scroll").scrollTop > 0 ? "reading-scroll" : "lesson-title";
 }
 
 function addMessage(role, content) {
   const box = element("div", undefined, `bubble ${role}`);
   box.append(element("strong", role === "user" ? "You" : "Tutor"));
-  if (typeof content === "string") box.append(element("div", content, "prose"));
+  if (typeof content === "string") box.append(window.CoeusRender.render(content));
   else {cited(box, content); issues(box, content.issues);}
   $("conversation").append(box);
 }
@@ -256,11 +268,13 @@ async function restoreConversation(lesson = null) {
   if (!saved.messages.length && lesson && !lesson.remediation && lesson.socratic_question) addMessage("assistant", lesson.socratic_question);
   for (const message of saved.messages) {
     addMessage(message.role, message.content);
+    $("conversation").lastElementChild.id=`message-${message.id}`;
+    $("conversation").lastElementChild.append(window.CoeusLibrary.bookmark("message",message.id));
     if (message.role === "assistant") $("conversation").lastElementChild.append(window.CoeusQuality.reportButton("message", message.id, state.concept));
     if (message.role === "user" && ["failed", "pending"].includes(message.status)) {
       const box = $("conversation").lastElementChild;
       box.append(element("p", "Your message is saved. The tutor has not replied yet.", "muted"), button("Retry reply", async () => {
-        await window.CoeusRecovery.queueTutor({text: message.content, client_id: message.client_id || crypto.randomUUID()}, true, false);
+        await window.CoeusRecovery.queueTutor({text: message.content, client_id: message.client_id || crypto.randomUUID(), mode: message.mode || "auto"}, true, false);
       }));
     }
   }
@@ -279,18 +293,19 @@ async function renderExam(attempt) {
   $("exam-panel").hidden = false;
   $("result-panel").hidden = true;
   $("exam-instructions").textContent = `${attempt.instructions} Pass threshold: ${Math.round(attempt.threshold * 100)}% per concept.`;
+  if(attempt.evaluation)$("exam-instructions").textContent="Evaluation observation only; this does not change mastery or unlocks. "+$("exam-instructions").textContent;
   if (attempt.scope === "concept") $("exam-instructions").textContent += ` ${Math.ceil(attempt.questions.length * attempt.threshold)} of ${attempt.questions.length} questions must be correct.`;
   $("questions").replaceChildren();
   for (const [index, question] of attempt.questions.entries()) {
     const box = element("fieldset", undefined, "question");
-    box.append(element("legend", `Question ${index + 1}`), element("p", question.prompt));
+    box.append(element("legend", `Question ${index + 1}`), window.CoeusRender.render(question.prompt));
     for (const option of question.options) {
       const label = element("label");
       const input = element("input");
       input.type = "checkbox";
       input.name = question.id;
       input.value = option.id;
-      label.append(input, document.createTextNode(option.text));
+      label.append(input); window.CoeusRender.inline(label,option.text);
       box.append(label);
     }
     const label = element("label", "Explain your reasoning (optional)");
@@ -306,13 +321,14 @@ async function renderExam(attempt) {
   window.CoeusWorkspace.scrollTo("exam-panel");
   await window.CoeusRecovery.restoreTest(attempt);
   state.focusAfter = "exam-title";
+  window.CoeusLibrary.beginTime();
 }
 
 function renderResult(result, parent) {
   parent.replaceChildren(element("h2", `${result.passed ? "Passed" : "Practice needed"} · ${Math.round(result.score * 100)}%`));
   parent.firstElementChild.id = "result-title";
   parent.firstElementChild.tabIndex = -1;
-  parent.append(element("p", result.passed ? "Your progress and recall intervals have been updated." : "Work through the feedback with your tutor. Each concept must meet the pass threshold."));
+  parent.append(element("p",result.evaluation?"Evaluation observation only. Mastery, unlocks, remediation and review intervals were not changed.":result.passed ? "Your progress and recall intervals have been updated." : "Work through the feedback with your tutor. Each concept must meet the pass threshold."));
   for (const item of result.feedback) {
     const box = element("details", undefined, "question");
     box.open = !item.correct;
@@ -323,7 +339,7 @@ function renderResult(result, parent) {
       const outcome = correct ? selected ? "correct" : "missed" : selected ? "wrong" : "unselected";
       const labels = {correct: "Correct — you selected this", missed: "Correct answer — you missed this", wrong: "Incorrect — you selected this", unselected: "Incorrect option — not selected"};
       const row = element("div", undefined, `answer-feedback answer-${outcome}`);
-      row.append(element("strong", labels[outcome], "answer-label"), element("p", `${option.id}. ${option.text}`));
+      row.append(element("strong", labels[outcome], "answer-label"), window.CoeusRender.render(`${option.id}. ${option.text}`));
       box.append(row);
     }
     if (item.reasoning) box.append(element("p", `Your reasoning: ${item.reasoning}`));
@@ -340,6 +356,7 @@ async function showSource(reference) {
     source = await api(`/api/sources/${reference.source_id}`);
     state.sources.set(reference.source_id, source);
   }
+  window.CoeusReference.open(reference);
   $("source-panel").hidden = false;
   $("source-title").textContent = `${source.title} · page ${reference.page}`;
   $("source-content").replaceChildren();
@@ -355,7 +372,7 @@ async function showSource(reference) {
   }
   warnings($("source-content"), source.warning ? [source.warning] : []);
   state.focusAfter = "source-title";
-  $("source-content").append(element("blockquote", reference.quote), element("pre", source.pages[String(reference.page)] || "Page unavailable."));
+  await window.CoeusStudy.showEvidence(reference);
   window.CoeusWorkspace.scrollTo("source-panel");
 }
 
@@ -469,13 +486,7 @@ $("provider").addEventListener("change", () => run(async () => {
 $("upload-form").addEventListener("submit", event => {
   event.preventDefault();
   run(async () => {
-    await saveConnection();
-    const form = new FormData();
-    form.append("file", $("pdf").files[0]);
-    form.append("goal", $("goal").value);
-    await api("/api/jobs/courses", {method: "POST", body: form});
-    $("jobs-panel").hidden = false;
-    await window.CoeusRecovery.loadJobs();
+    await window.CoeusLibrary.startImport();
   }, "Saving your course generation request…");
 });
 $("tutor-form").addEventListener("submit", event => {
@@ -483,7 +494,8 @@ $("tutor-form").addEventListener("submit", event => {
   run(async () => {
     const text = $("message").value;
     await saveConnection();
-    if (!state.pendingMessage || state.pendingMessage.text !== text) state.pendingMessage = {text, client_id: crypto.randomUUID()};
+    const mode = $("teaching-mode").value;
+    if (!state.pendingMessage || state.pendingMessage.text !== text || state.pendingMessage.mode !== mode) state.pendingMessage = {text, client_id: crypto.randomUUID(), mode};
     await window.CoeusRecovery.queueTutor(state.pendingMessage, true);
   }, "Saving your message…");
 });
@@ -504,11 +516,14 @@ $("exam-form").addEventListener("submit", event => {
     $("exam-panel").hidden = true;
     $("result-panel").hidden = false;
     renderResult(result, $("result-panel"));
-    if (result.passed) $("result-panel").append(button("Continue learning", continueLearning, ""));
+      if (result.passed || result.evaluation) $("result-panel").append(button(result.evaluation?"Return to studying":"Continue learning", continueLearning, ""));
     await loadCourse();
     if (state.concept) {
       if ($("lesson-panel").hidden) await openLesson(state.concept);
       else await restoreConversation();
+        await window.CoeusLibrary.refreshVisuals();
+        await window.CoeusReference.restore();
+        if(result.evaluation)await window.CoeusLibrary.refreshEvaluations();
     }
       state.focusAfter = "result-title";
     $("result-panel").hidden = false;
@@ -534,6 +549,8 @@ $("leave-exam").addEventListener("click", () => run(async () => {
   $("exam-panel").hidden = true;
   await loadCourse();
   if (state.concept && $("lesson-panel").hidden) await openLesson(state.concept);
+  await window.CoeusLibrary.refreshVisuals();
+  await window.CoeusReference.restore();
 }));
 $("test-button").addEventListener("click", () => run(() => startExam("concept", state.concept)));
 $("recall-button").addEventListener("click", () => run(() => startExam("concept", state.concept, "recall")));
@@ -566,12 +583,17 @@ $("delete-course").addEventListener("click", () => run(async () => {
   await listCourses();
   window.location.assign("/");
 }));
-$("close-source").addEventListener("click", () => {$("source-panel").hidden = true; state.sourceOpener?.focus();});
+$("close-source").addEventListener("click", () => {$("source-panel").hidden = true; $("reference-window").open = false; state.sourceOpener?.focus();});
 
 window.CoeusRecovery.init({api, state, element, button, link, listCourses, openLesson, restoreConversation, answers: draftAnswers});
 window.CoeusQuality.init({api, state, element, button, cited, run, saveConnection});
+window.CoeusStudy.init({api, state, element, button, link, cited, run, saveConnection});
+window.CoeusLibrary.init({api,state,element,button,link,cited,run,saveConnection,renderExam,showSource});
+window.CoeusReference.init({api,state,element,button,run,showSource});
+window.CoeusCourseNotebook.init({api,state,run});
 run(async () => {
   const config = await api("/api/config");
+  await window.CoeusLibrary.resumeTime();
   $("provider").value = config.provider;
   state.modelSuggestions = config.model_suggestions || {};
   updateModelOptions();
@@ -597,7 +619,12 @@ run(async () => {
     await loadCourse(decodeURIComponent(route[1]));
     if (route[2]) {
       await openLesson(decodeURIComponent(route[2]));
+      const params=new URLSearchParams(window.location.search);
+      if(params.get("source"))await showSource({source_id:params.get("source"),page:Number(params.get("page")),quote:params.get("quote")||""});
+
+      if(window.location.hash){const target=document.getElementById(window.location.hash.slice(1));if(target){target.setAttribute("tabindex","-1");target.scrollIntoView();state.focusAfter=target.id;}}
       if (new URLSearchParams(window.location.search).get("activity") === "recall" && !$("recall-button").disabled) await startExam("concept", state.concept, "recall");
     }
+    if(new URLSearchParams(window.location.search).get("notebook"))await window.CoeusLibrary.openNotebook();
   }
 });

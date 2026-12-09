@@ -41,7 +41,7 @@ window.CoeusQuality = (() => {
       if (report.outcome) box.append(app.element("p", report.outcome.summary));
       if (report.status === "pending") box.append(app.button("Run independent evidence checks", async () => {
         await app.saveConnection(); await app.api(`/api/jobs/reviews/${report.id}`, {method: "POST"});
-        $("jobs-panel").hidden = false; await window.CoeusRecovery.loadJobs();
+        /* Generation stays in the background until the learner opens its panel. */ await window.CoeusRecovery.loadJobs();
       }));
       box.append(app.button("View revision history", async () => {
         const revisions = await app.api(`/api/reports/${report.id}/revisions`);
@@ -74,7 +74,7 @@ window.CoeusQuality = (() => {
         for (const slot of data.slots) content.append(app.element("p", `${slot.objective} · ${slot.skill} · ${slot.difficulty} · ${slot.eligible_versions} eligible version(s), ${slot.retired_versions} retired.`));
         content.append(app.element("p", data.warning, "fine-print"), app.button("Prepare checked alternatives", async () => {
           await app.saveConnection(); await app.api(`/api/jobs/quality/${app.state.concept}`, {method: "POST"});
-          $("jobs-panel").hidden = false; await window.CoeusRecovery.loadJobs();
+          /* Generation stays in the background until the learner opens its panel. */ await window.CoeusRecovery.loadJobs();
         }));
         await loadReports(content);
       }).finally(() => {loaded = false;});

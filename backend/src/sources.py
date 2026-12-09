@@ -21,17 +21,13 @@ def extract_pdf(data: bytes, settings) -> dict[str, str]:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             raise DomainError("Encrypted PDFs are not supported. Upload an unlocked copy.")
-        if not 1 <= len(reader.pages) <= settings.max_pdf_pages:
-            raise DomainError(f"PDFs must contain 1–{settings.max_pdf_pages} pages.")
+        if not len(reader.pages):
+            raise DomainError("PDFs must contain at least one page.")
         pages = {}
         total = 0
         for number, page in enumerate(reader.pages, 1):
             text = (page.extract_text() or "").strip()
             total += len(text)
-            if total > settings.max_source_chars:
-                raise DomainError(
-                    "This PDF contains too much text for the prototype. Split it into smaller PDFs."
-                )
             pages[str(number)] = text
     except DomainError:
         raise
@@ -82,9 +78,27 @@ def concept_sources(connection, concept, allowed_ids=None):
         source = dict(row)
         if source["kind"] == "pdf":
             pages = json.loads(source["pages"])
-            source["pages"] = encode(
-                {str(page): pages[str(page)] for page in json.loads(concept["source_pages"])}
-            )
+            assigned = json.loads(concept["source_pages"])
+            if assigned and isinstance(assigned[0], dict):
+                selected = [r["page"] for r in assigned if r["source_id"] == source["id"]]
+                if not selected:
+                    continue
+            else:
+                selected = assigned
+            if assigned and isinstance(assigned[0], dict):
+                cropped = {}
+                for ref in assigned:
+                    if ref["source_id"] != source["id"]:
+                        continue
+                    text = pages[str(ref["page"])]
+                    cropped.setdefault(str(ref["page"]), []).append(
+                        text[ref.get("start", 0) : ref.get("end", len(text))]
+                    )
+                source["pages"] = encode(
+                    {page: "\n".join(parts) for page, parts in cropped.items()}
+                )
+            else:
+                source["pages"] = encode({str(page): pages[str(page)] for page in selected})
         elif allowed_ids is None:
             continue
         sources.append(source)
@@ -118,6 +132,7 @@ def source_excerpts(source):
 def validate_citations(value, sources):
     """Check every quote against the stored page. This checks provenance, not truth."""
     pages = {source["id"]: json.loads(source["pages"]) for source in sources}
+    titles = {source["id"]: source.get("title", source["id"]) for source in sources}
     excerpts = {
         excerpt["excerpt_id"]: excerpt for source in sources for excerpt in source_excerpts(source)
     }
@@ -141,6 +156,7 @@ def validate_citations(value, sources):
                         }
                     )
             if {"source_id", "page", "quote"} <= item.keys():
+                item["source_title"] = str(titles.get(item["source_id"], item["source_id"]))[:500]
                 text = pages.get(item["source_id"], {}).get(str(item["page"]), "")
                 if (
                     not text

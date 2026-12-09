@@ -3,7 +3,7 @@
 import json
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +16,16 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.config import Settings
-from backend.src import archives, curriculum, learning, quality_api, section_one, tutor
+from backend.src import (
+    archives,
+    curriculum,
+    learning,
+    library_api,
+    quality_api,
+    section_one,
+    study_api,
+    tutor,
+)
 from backend.src.credentials import CredentialStore, public_preferences, resolve_provider
 from backend.src.database import Database
 from backend.src.errors import DomainError
@@ -25,26 +34,32 @@ from backend.src.models import ExamRequest, ExamSubmission, ProviderPreferences,
 from backend.src.observability import configure_logging, event, request_id
 from backend.src.pedagogy import require_study_access
 from backend.src.providers import MODEL_SUGGESTIONS, HTTPProvider
+from backend.src.runtime_lock import exclusive_profile, profile_id
 from backend.src.sources import WikipediaResearch
 
 STATIC = Path(__file__).parent / "static"
 
 
-def create_app(settings=None, provider_factory=None, research=None, credential_store=None):
+def create_app(
+    settings=None, provider_factory=None, research=None, credential_store=None, *, exclusive=True
+):
     settings = settings or Settings()
     database = Database(settings.data_dir / "coeus.sqlite3")
     credentials = credential_store or CredentialStore(settings.data_dir)
 
     @asynccontextmanager
     async def lifespan(app):
-        configure_logging(settings.data_dir, settings.log_level)
-        database.initialize()
-        await manager.start()
-        event("application.started")
-        try:
-            yield
-        finally:
-            await manager.close()
+        # Tests may opt out to simulate restarts in one process. Production holds
+        # the profile before migration or job recovery can modify saved data.
+        with exclusive_profile(settings.data_dir) if exclusive else nullcontext():
+            configure_logging(settings.data_dir, settings.log_level)
+            database.initialize()
+            await manager.start()
+            event("application.started")
+            try:
+                yield
+            finally:
+                await manager.close()
 
     app = FastAPI(
         title="Coeus",
@@ -70,6 +85,14 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
 
     manager = JobManager(database, settings, job_provider, app.state.research)
     app.state.jobs = manager
+    app.include_router(
+        library_api.router(
+            database, settings, manager, lambda request: app.state.provider_factory(request)
+        )
+    )
+    app.include_router(
+        study_api.router(database, settings, lambda request: app.state.provider_factory(request))
+    )
     app.include_router(
         quality_api.router(
             database, manager, lambda request: app.state.provider_factory(request), settings
@@ -121,6 +144,10 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
                 "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
                 "img-src 'self' data: https://fastapi.tiangolo.com; "
                 "connect-src 'self'; frame-ancestors 'none'"
+            )
+        if response.headers.get("content-type", "").startswith("application/pdf"):
+            response.headers["Content-Security-Policy"] = (
+                "sandbox; default-src 'none'; frame-ancestors 'self'"
             )
         return response
 
@@ -187,7 +214,12 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "mode": "local-single-learner"}
+        return {
+            "status": "ok",
+            "mode": "local-single-learner",
+            "application": "coeus",
+            "profile": profile_id(settings.data_dir),
+        }
 
     @app.get("/api/config")
     def config():
@@ -304,6 +336,8 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
         request: Request,
         file: UploadFile = File(...),
         goal: str = Form("Learn this material thoroughly"),
+        retain_pdf: bool = Form(False),
+        source_policy: str = Form("supplement"),
     ):
         if len(goal) > 2000 or not goal.strip():
             raise DomainError("Provide a learning goal of 1–2000 characters.")
@@ -323,6 +357,8 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
             data,
             filename,
             goal.strip(),
+            retain_pdf,
+            source_policy,
         )
         return learning.course_detail(database, course_id)
 
@@ -384,6 +420,7 @@ def create_app(settings=None, provider_factory=None, research=None, credential_s
             concept_id,
             message.text,
             message.client_id,
+            message.mode,
         )
 
     @app.post("/api/courses/{course_id}/exams", status_code=201)

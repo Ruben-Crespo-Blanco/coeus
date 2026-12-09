@@ -177,6 +177,15 @@ async def prepare_alternatives(database, provider_factory, concept_id):
         "sources": source_context(sources),
     }
     provider = MemoryProvider(database, provider_factory(), concept_id)
+    with database.connect() as connection:
+        held_out = [
+            q["prompt"]
+            for row in connection.execute(
+                "SELECT banks FROM evaluations WHERE concept_id=?", (concept_id,)
+            )
+            for bank in json.loads(row[0]).values()
+            for q in bank["questions"]
+        ]
 
     def validate_bank(value):
         validate_citations(value, sources)
@@ -208,6 +217,15 @@ async def prepare_alternatives(database, provider_factory, concept_id):
                     }
                 )
         generated = value["questions"]
+        if any(near_duplicate(q["prompt"], old) for q in generated for old in held_out):
+            raise ContentValidationError(
+                [
+                    {
+                        "type": "held_out_collision",
+                        "message": "This proposal overlaps a held-out evaluation scenario. Generate a different problem; evaluation content is not disclosed.",
+                    }
+                ]
+            )
         for index, q in enumerate(generated):
             if any(near_duplicate(q["prompt"], old) for old in prompt["previous_questions"]) or any(
                 near_duplicate(q["prompt"], other["prompt"]) for other in generated[:index]

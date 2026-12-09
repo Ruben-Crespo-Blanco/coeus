@@ -77,7 +77,15 @@ def router(database, manager, provider_factory, settings):
             }
 
     @api.post("/jobs/courses", status_code=202)
-    async def course_job(request: Request, file: UploadFile = File(...), goal: str = Form(...)):
+    async def course_job(
+        request: Request,
+        file: UploadFile = File(...),
+        goal: str = Form(...),
+        retain_pdf: bool = Form(False),
+        source_policy: str = Form("supplement"),
+    ):
+        if source_policy not in {"supplement", "uploaded_only"}:
+            raise DomainError("Unknown source policy.")
         if (
             not goal.strip()
             or len(goal) > 2000
@@ -93,7 +101,13 @@ def router(database, manager, provider_factory, settings):
             "course",
             None,
             config(request),
-            {"pdf": base64.b64encode(data).decode(), "filename": filename, "goal": goal.strip()},
+            {
+                "pdf": base64.b64encode(data).decode(),
+                "filename": filename,
+                "goal": goal.strip(),
+                "retain_pdf": retain_pdf,
+                "source_policy": source_policy,
+            },
         )
 
     @api.post("/jobs/lessons/{concept_id}", status_code=202)
@@ -108,7 +122,11 @@ def router(database, manager, provider_factory, settings):
             "tutor",
             concept_id,
             config(request),
-            {"text": payload.text, "client_id": payload.client_id or uuid4().hex},
+            {
+                "text": payload.text,
+                "client_id": payload.client_id or uuid4().hex,
+                "mode": payload.mode,
+            },
         )
 
     @api.get("/jobs")

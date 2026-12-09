@@ -8,7 +8,7 @@ A student can upload a file of content of their choosing, or have access to a pr
 Still in construction.
 
 Approved roadmap and deferred items: [feature decisions and implementation sequence](docs/features-for-review.md).
-Implementation checkpoints: [four sections and manual validation](docs/implementation-sections.md).
+Implementation checkpoints: [all sections and follow-ups manually validated by the user on 10 December 2026](docs/implementation-sections.md).
 Changes: [changelog](CHANGELOG.md).
 
 ## Local prototype
@@ -38,6 +38,43 @@ If Python is managed by `uv`, `uv venv --python 3.12` and
 `uv pip install --python .venv/Scripts/python.exe -r requirements.txt` are equivalent.
 On macOS/Linux, use `.venv/bin/python` instead of `.venv\Scripts\python.exe`.
 
+### Local launcher and updates
+
+After the one-time environment/dependency setup above, double-click
+**Launch Coeus.cmd** on Windows, or run:
+
+```powershell
+.venv\Scripts\python.exe launcher.py
+.venv\Scripts\python.exe launcher.py --check
+```
+
+The launcher checks Python/dependencies, writable storage, SQLite integrity, and
+OS credential-backend availability. `--check` does not start the server or open a
+browser. Keyring detection does not read secrets or prove the store is unlocked;
+use the app's connection check for the selected provider. `--no-browser` starts
+without opening a tab. On macOS/Linux, use `.venv/bin/python launcher.py`.
+It binds only to `127.0.0.1`, reopens a matching running profile in ports 8000-8020,
+or chooses a free port in that range. `--port` changes the starting port and
+`--data-dir` selects a separate profile. Keep the console open; Ctrl+C stops it.
+Only one process per profile is allowed, including manually launched Uvicorn.
+There is no automatic installation, update, public hosting, or account creation.
+
+Before updating, export a learning archive, stop the old server, and retain your
+current code revision and `.env` configuration. Apply the update and install its
+requirements manually, then run `launcher.py --check` and launch normally.
+Schema upgrades create consistent pre-migration SQLite snapshots under
+`data/backups/`; Section 4 uses `before-section-4-*.sqlite3`. Learning archives
+exclude local usage accounting, connection preferences, and credentials; the raw
+SQLite snapshot retains local database state. Keep backups private.
+
+To roll back, stop the server, keep the current profile intact, and use a separate
+checkout/environment of the previous revision. Copy its compatible pre-upgrade
+SQLite snapshot into a **new data directory** as `coeus.sqlite3`, then run that
+revision with `COEUS_DATA_DIR` pointing there. Do not open the upgraded database
+with older code or overwrite it during rollback. The OS keyring remains local;
+archives/snapshots do not contain API keys. Updates and rollback never run
+implicitly through the launcher.
+
 Enter a provider, its model ID, and an API key in the frontend, or configure them in
 `.env`. DeepSeek defaults to `deepseek-flash`, with `deepseek-v4-pro` also suggested
 in the Model field. Enter the exact API model ID, not just `Deepseek`. Other
@@ -66,20 +103,27 @@ key, the app reports the failure and does not fall back to plaintext. Linux
 installations need an available/unlocked system keyring service.
 The selected provider receives source extracts and
 conversation context. Optional Wikipedia research sends concept titles/objectives
-to Wikipedia; disable it with `COEUS_EXTERNAL_RESEARCH=false`.
+to Wikipedia; disable it globally with `COEUS_EXTERNAL_RESEARCH=false`, or select
+**Uploaded sources only** when creating a course. Source policy forms part of
+course identity; changing it creates a separate course rather than silently
+reinterpreting saved lessons.
 
 Bind to loopback only. This prototype has no authentication or tenant isolation.
 Courses, extracted source text, conversations, and test history are stored in
 `data/coeus.sqlite3`, excluded from Git. Background jobs retain uploaded PDF bytes
 until success so failed or interrupted work can resume; successful jobs discard
-their raw upload. Citations open the stored page text. The legacy `backend/coeus.db` is untouched
+their raw upload. **Keep the original PDF privately** opts into a separate saved
+copy for page viewing and backups; it is off by default. Older sources can have
+their matching PDF attached from a citation's evidence viewer. Citations always
+retain the extracted page text even without a PDF copy. The legacy `backend/coeus.db` is untouched
 and is not used by the prototype.
 
 ### Saved content and development diagnostics
 
 The frontend queues course plans, lessons, and teacher replies as durable local
-jobs. **Generation tasks** shows stages, cancellation, resumption, and finished
-course links. Refreshing does not cancel generation. A job interrupted while
+jobs. **Generation tasks** stays minimized by default; its sidebar button shows active
+work and tasks needing attention. Open it for stages, cancellation, resumption,
+and finished course links. Individual task details also start collapsed. Refreshing does not cancel generation. A job interrupted while
 running requires explicit resumption after restart; validated stages are reused.
 Only one generation job runs at a time. Use one server process/Uvicorn worker.
 Checked alternatives and independent issue reviews use the same job controls.
@@ -95,9 +139,16 @@ draft while retaining study restrictions. Draft saving never submits a test.
 before replacing the library. Restore validates in a separate database, creates
 a safety archive in `data/backups/`, then replaces learning data transactionally.
 Sources, lessons, transcripts, attempts, progress, drafts, jobs, question versions,
-issue reports, and correction history are included;
+issue reports, correction history, learning gaps/evidence, review deferrals,
+teaching modes, source policy, opted-in PDF copies, notebook/citation snapshots,
+visual specifications/checks, evaluation protocols/attempts, and recorded active
+time are included;
 API keys, connection preferences, and browser appearance preferences are excluded.
-Current saved credentials remain configured after restore. The archive limit is
+Timing consent is excluded and the current local opt-in remains unchanged on
+restore. Import previews are excluded; resumable jobs keep their own input payload.
+Current saved credentials remain configured after restore. Usage records and
+spending limits stay on this machine and are not replaced by a learning archive,
+so restoring an older course library cannot reset spending counters. The archive limit is
 100 MB. Treat archives and automatic backups as private learning records.
 Deleting a course moves it to Trash; restore preserves its history. Permanent
 deletion requires a separate confirmation and does not erase existing backups.
@@ -168,6 +219,56 @@ mode and an explicit output budget for these structured generation tasks.
 
 ### Learning rules
 
+**Teaching style** offers adaptive coaching, a concise explanation, a worked example,
+or a harder application within the current lesson. Coaching uses recent objective
+checks, saved reasoning, and demonstrated understanding. It cannot change test
+length, pass thresholds, the course sequence, or unlock decisions. A failed reply's
+retry retains its originally selected style.
+
+Expand **Learning gaps & teaching hypotheses** in a lesson to inspect the question,
+reasoning, dates, and related-topic evidence behind a teaching note. You can annotate
+or dispute it without deleting assessed mistakes. A new successful assessment of
+the corresponding objective can resolve an assessed gap; discussion-only hypotheses
+remain provisional without that evidence.
+
+**Review queue** offers a small batch, prioritizing mistakes and then due recall,
+with reasons, interval rules, and last-check evidence. Deferral is manual until
+you return the topic; it changes recommendations without changing grades, due
+dates, intervals, or prerequisite gates. An unpassed prerequisite still needs its
+ordinary check before later lessons can open. There are no calendar reminders.
+
+### Usage and evidence controls
+
+In Settings, **Load usage & limits** reads the selected provider/model/endpoint's
+accounting period and recent requests. Configure optional token and estimated
+spending limits, input/output prices **per million tokens**, a currency, and a
+price source/date note. No current vendor prices are supplied or fetched. Estimates
+use configured prices at request time, without automatic cache discounts or other
+billing adjustments; missing usage or prices remain unknown. Currency changes after
+recorded requests require an explicit new period; historical records keep their units.
+
+**Check connection** makes a small billable JSON capability request, bounded to
+128 output tokens per attempt with the existing bounded schema repairs. Frontend
+imports run this check before queuing document generation. It checks the selected
+connection and JSON output, not factual teaching quality or document context capacity.
+Every HTTP generation call, including repairs, checks the local limits first.
+Cache hits need no call. A completed call can exceed a limit; subsequent calls then
+stop. Unknown or still-in-flight usage blocks further capped calls until settings
+are reviewed or a new accounting period is explicitly started. Reset preserves
+history and never changes the provider's bill. This is not a guaranteed billing cap.
+
+Citation links show source type, a highlighted verified quotation, and surrounding
+page text. Retained PDFs can be viewed at the cited page, with a separate native
+viewer link where embedding is unsupported. **Compare cited evidence** on an issue
+with multiple sources opens side-by-side context and preserves the stated uncertainty.
+Exact matching establishes provenance, not factual truth. Embedded PDF viewers unload
+when a test begins; the application cannot revoke files or outside tabs already owned
+by the learner. OCR and automatic figure interpretation remain deferred.
+
+See the [Section 3 manual checklist](docs/implementation-sections.md#section-3-manual-validation).
+
+### Assessment and progression
+
 **Your next step** explains the recommended activity. Expand **Learning evidence
 and prerequisites** to distinguish Unlocked, In progress, Passed, Needs review,
 and evidence still limited. Locked lessons name their unpassed prerequisites.
@@ -219,13 +320,86 @@ and [accessibility validation record](docs/accessibility-section-2.md).
   Failure resets it to one day. Intervals are configurable. There are no calendar
   plans, daily study quotas, reminders, or exam-deadline scheduling.
 
+### Notebook, visuals, and optional learning observations
+
+Open **Course notebook** in the main toolbar to write one autosaved notebook for
+an entire course, alongside the lesson, teacher and source PDF. The same text is
+available from every lesson and the course overview. **Lesson notes & bookmarks**
+inside the pane collects existing anchored entries across that course. **Search
+this course** searches its unlocked material and personal writing; course export
+includes both the shared notebook and its accessible lesson notes/bookmarks.
+
+Notes autosave after a short pause and before app navigation, tests or notebook
+export. **Save now** is also available. Concurrent writes are checked by revision;
+a conflict keeps the unsaved editor text for copying/merging before reloading the
+saved version. Browser storage keeps a temporary recovery copy until saving
+succeeds, when available. It contains private note text, not credentials. The
+shared document has a 100,000-character editing bound and is learner-authored,
+separate from model evidence and objective grading.
+
+Open **Search & notebook** in the sidebar without a selected course to search the
+library, or use **Search this course** from the course notebook to search unlocked teaching, source
+excerpts, discussions, and personal notes. Bookmark passages, replies, or source
+quotations, write lesson notes, and explicitly export a cited Markdown notebook.
+Personal notes stay separate from teaching evidence and scoring.
+
+The main toolbar reopens any of four independent panes: material, teacher, source
+reference and notebook. Closed panes leave the grid entirely, so remaining panes
+share the available space. Wide workspaces show up to four columns; smaller ones
+use two columns (a third pane fills the final row) or a single stack. Pane choices
+survive refresh. Every study pane, including the notebook, is hidden and unavailable
+during tests. On restart, schema version 6 saves a pre-upgrade SQLite snapshot
+(`before-course-notebook-*.sqlite3` for version 5) and adds course notebook storage.
+Learning archives include course notebook text/revisions; version 2-5 archives
+remain importable.
+
+Lessons, tutor replies, and questions safely display a bounded MathML subset,
+code blocks, lists, and tables. Unsupported notation remains visible; code never
+executes. Expand **Visual explanations** in an open lesson to generate cited,
+independently checked diagrams, line charts with data tables, bounded arithmetic
+interactives, or original retained PDF pages. Saved visuals appear beside their
+relevant lesson passage and are reused on reopening. Original-page snapshots render locally as inline images, with a link
+to the original PDF. Keep PDF originals to support them. **Source reference**
+is a third independently collapsible pane with document/page selection and an
+embedded PDF viewer; it remains visible alongside the lesson and teacher on wide
+screens and stacks on smaller screens. For older sources, attach the matching
+original from its reference view. All three views are unavailable during tests.
+No external raster image-provider integration, cropping, OCR, automatic figure
+interpretation, or arbitrary model JavaScript is included. Generated checks improve screening, not factual certainty.
+
+**Optional learning evaluation** prepares three held-out, two-question forms:
+immediate, delayed (1-60 days), and transfer. They are single-use, independently
+checked, separate from ordinary mastery, and never unlock lessons. The delay is
+fixed once generated. A form left unfinished is recorded as missing; transfer
+requires the delayed form to be completed. Small personal samples and model
+checks do not establish causal improvement or standardized difficulty.
+
+Settings offers opt-in **local active-view study-time measurement**, off initially,
+and **Export learning observations**. Timing uses bounded 15-second heartbeats
+while the view is visible, focused, and recently active (60-second idle cutoff).
+It estimates active-view time, not attention or all study time. Disabling it stops
+new records and retains previous observations. The explicit local report uses
+anonymous topic labels with scores, missing observations, and optional time;
+no text, source titles, identifiers, API keys, or telemetry are sent.
+Study material, notebook/search, visuals, generation, and exports stay unavailable
+during ordinary and evaluation tests. See the [Section 4 manual checklist](docs/implementation-sections.md#section-4-manual-validation).
+
 ### Prototype limits
 
-PDFs must contain extractable text: maximum 20 MB, 150 pages, and 120,000 extracted
-characters. Scans need OCR beforehand; diagrams, images, and equation layout are
-not interpreted. Larger documents should be split before uploading. Plans contain
-at most 48 concepts. Background generation can take several minutes. This local
-job queue supports one server process; it is not a distributed worker system.
+PDFs must contain extractable text. Select up to 20 files or a PDF folder, preview
+the manifest, and exclude unwanted/duplicate files before generation. Limits are
+20 MB per file and 40 MB combined. There is no total course character/page or
+48-lesson ceiling. Large sources are planned in bounded batches (up to 24,000
+characters and 12 page fragments per request), then ordered through a tree of
+small summaries into one course. Checked stages are cached for retry/resumption.
+Dense pages carry exact text spans so lesson evidence is bounded too. All original
+source/page references are preserved; nothing is truncated to fit one request.
+Citations identify the original document and page, including same-named files.
+Scans need OCR beforehand; diagrams, images, and equation layout are not
+automatically interpreted. Large imports make more API calls and can take longer;
+provider context limits, configured usage caps, and available local resources
+still apply. Background generation can take several minutes. This local job queue
+supports one server process; it is not a distributed worker system.
 
 Lessons, tutor explanations, and answer explanations carry page citations whose
 quotes are checked against stored evidence. This verifies provenance, not factual
@@ -253,11 +427,16 @@ sell access or handle payments. No open-source license has been selected yet.
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m pytest -q
-.venv\Scripts\ruff.exe check backend tests
-.venv\Scripts\ruff.exe format --check backend tests
+.venv\Scripts\ruff.exe check backend tests launcher.py
+.venv\Scripts\ruff.exe format --check backend tests launcher.py
 node --check backend/static/app.js
 node --check backend/static/recovery.js
 node --check backend/static/quality.js
+node --check backend/static/study.js
+node --check backend/static/library.js
+node --check backend/static/render.js
+node --check backend/static/reference.js
+node --check backend/static/course-notebook.js
 node --test tests/frontend_model_picker.test.cjs
 node --test tests/frontend_workspace.test.cjs
 ```
