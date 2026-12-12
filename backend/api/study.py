@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import Response
 
+import backend.learning.diagnostics as diagnostics
 import backend.learning.lessons as learning_lessons
 import backend.learning.progress as learning_progress
 import backend.learning.tutor as learning_tutor
@@ -21,6 +22,53 @@ from backend.runtime import utc_now
 from backend.schemas import TutorMessage
 
 router = APIRouter()
+
+
+@router.get("/api/concepts/{concept_id}/diagnostic")
+def diagnostic(request: Request, concept_id: str):
+    return diagnostics.read(request.app.state.database, concept_id)
+
+
+@router.post("/api/concepts/{concept_id}/diagnostic", status_code=202)
+def start_diagnostic(request: Request, concept_id: str, value: diagnostics.StartDiagnostic):
+    row = diagnostics.create(request.app.state.database, concept_id, value.client_id)
+    diagnostics.enqueue(
+        request.app.state.database, request.app.state.jobs, provider_config(request), row
+    )
+    return diagnostics.read(request.app.state.database, concept_id)
+
+
+@router.post("/api/concepts/{concept_id}/diagnostics/{identifier}/answers", status_code=202)
+def answer_diagnostic(
+    request: Request, concept_id: str, identifier: str, value: diagnostics.DiagnosticAnswer
+):
+    row = diagnostics.answer(request.app.state.database, concept_id, identifier, value)
+    diagnostics.enqueue(
+        request.app.state.database, request.app.state.jobs, provider_config(request), row
+    )
+    return diagnostics.read(request.app.state.database, concept_id)
+
+
+@router.post("/api/concepts/{concept_id}/diagnostics/{identifier}/{action}")
+async def diagnostic_action(
+    request: Request,
+    concept_id: str,
+    identifier: str,
+    action: str,
+    value: diagnostics.DiagnosticAction,
+):
+    row = diagnostics.act(
+        request.app.state.database, concept_id, identifier, value.revision, action
+    )
+    if action == "stop" and row["job_id"]:
+        job = request.app.state.jobs.get(row["job_id"])
+        if job["status"] in {"queued", "running", "retrying"}:
+            await request.app.state.jobs.cancel(row["job_id"])
+    if action == "resume":
+        diagnostics.enqueue(
+            request.app.state.database, request.app.state.jobs, provider_config(request), row
+        )
+    return diagnostics.read(request.app.state.database, concept_id)
 
 
 @router.get("/api/courses/{course_id}/next")

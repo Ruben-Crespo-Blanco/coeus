@@ -16,6 +16,7 @@ requests.
 | Item versions or exact-set grading | `assessment/items.py`; `assessment/attempts.py`: `create_attempt`, `submit_exam` |
 | Mastery, recall intervals, gaps or course navigation | `learning/progress.py` |
 | Tutor conversation and external lookup | `learning/tutor.py` |
+| Optional non-credit diagnostics and applied teaching focus | `learning/diagnostics.py` |
 | Notes, notebook, drafts or reading positions | `learning/workspace.py` |
 | Visual aids; reports; held-out evaluation | `learning/visuals.py`; `assessment/reviews.py`; `assessment/evaluation.py` |
 | Structured responses, cache or diagnostics | `generation/engine.py`: `generate_structured`, `GenerationEngine` |

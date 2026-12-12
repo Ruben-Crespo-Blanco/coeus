@@ -176,7 +176,7 @@ class ExamSubmission(StrictModel):
 
 
 class IssueReport(StrictModel):
-    target_kind: Literal["lesson", "message", "question"]
+    target_kind: Literal["lesson", "message", "question", "connection"]
     target_id: str = Field(min_length=1, max_length=200)
     attempt_id: str | None = Field(default=None, max_length=100)
     category: Literal["inaccurate", "ambiguous", "unsupported", "too_advanced"]

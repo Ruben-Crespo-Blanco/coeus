@@ -22,7 +22,7 @@ window.CoeusActivity = (() => {
     const key=`${job.id}:${job.status}:${job.updated_at || ""}`;
     if(seen.has(key))return;
     seen.add(key);
-    const name=({course:"Course",lesson:"Lesson",lesson_prefetch:"Material prepared ahead",exam:"Test",tutor:"Teacher reply",visuals:"Visual aid",review:"Source review",quality:"Question check",evaluation:"Learning evaluation"})[job.kind] || "Task";
+    const name=({diagnostic:"Starting-point diagnostic",course:"Course",lesson:"Lesson",lesson_prefetch:"Material prepared ahead",exam:"Test",tutor:"Teacher reply",visuals:"Visual aid",review:"Source review",quality:"Question check",evaluation:"Learning evaluation"})[job.kind] || "Task";
     const text=job.status==="succeeded"?`${name} is ready.`:job.status==="cancelled"?`${name} stopped. Saved stages remain available.`:`${name} needs attention. Completed stages are saved; open the task to continue.`;
     notices.push({key,id:job.id,text});notices=notices.slice(-30);persist();render();
   }

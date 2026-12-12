@@ -3,6 +3,33 @@
 Changes are grouped by manually validated implementation section. A completed
 implementation is not marked manually accepted until the user validates it.
 
+## Round 03 LP02 — concept connections backend foundation
+
+In progress: 12 December 2026. Learner UI and feature-specific verification pending.
+
+- Added cited concept-relation generation and independent checking, accessible
+  endpoint validation, evidence revision checks and visibility APIs.
+- Added relation report integration and schema-8 archive/storage support.
+- This is partial implementation; the map UI and browser walkthrough remain.
+
+## Round 03 LP01 — optional diagnostic probing
+
+Implemented: 12 December 2026. Isolated browser walkthrough passed; user validation pending.
+
+- Added bounded, cited diagnostic prompts, saved choices/reasoning, skip/stop/resume,
+  recoverable drafts and explicitly applied/dismissed advisory teaching focus.
+- Enforced four main prompts plus one clarification, stable response IDs, evidence
+  revision checks and the existing locked-content/active-test boundaries. Diagnostics
+  never update mastery, failed items, course order or recall dates.
+- Added version-7 storage, pre-upgrade snapshots, compatible archive import/export,
+  diagnostic-reference validation and cascading cleanup; restored preparation waits
+  for explicit continuation.
+- Added a reusable isolated browser fixture with synthetic providers and a live-call
+  guard. This is the LP08 foundation, not completion of browser automation/packaging.
+- Verification: 177 backend tests, 69 frontend checks, lint/format/syntax checks and
+  the [LP01 learner walkthrough](docs/round-03-learning-workbench/implementation-record.md).
+  No paid calls or actual learner data were used. The remaining plans are in progress.
+
 ## Round 03 implementation plans — 12 December 2026
 
 - Added [eight separate implementation plans](docs/round-03-learning-workbench/README.md)

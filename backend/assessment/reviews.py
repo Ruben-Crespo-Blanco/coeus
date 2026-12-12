@@ -7,6 +7,7 @@ from backend.assessment.items import ensure_items
 from backend.database import digest, encode
 from backend.errors import ContentValidationError, DomainError
 from backend.generation.engine import GenerationEngine
+from backend.learning import connections
 from backend.materials import (
     CITATION_RULES,
     cited_source_ids,
@@ -73,7 +74,9 @@ def create_report(database, concept_id, request):
         else:
             require_study_access(connection)
             target_id = request.target_id
-            if request.target_kind == "lesson":
+            if request.target_kind == "connection":
+                snapshot = connections.report_snapshot(connection, target_id, concept_id)
+            elif request.target_kind == "lesson":
                 try:
                     section = json.loads(concept["lesson"])["sections"][int(target_id)]
                     if int(target_id) < 0:
@@ -133,7 +136,11 @@ async def review_report(database, provider_factory, identifier):
         if report["status"] != "pending":
             return {"report_id": identifier, "status": report["status"]}
         snapshot = json.loads(report["snapshot"])
-        sources = concept_sources(connection, concept, cited_source_ids(snapshot))
+        sources = (
+            connections.report_sources(connection, snapshot)
+            if report["target_kind"] == "connection"
+            else concept_sources(connection, concept, cited_source_ids(snapshot))
+        )
     provider = GenerationEngine(database, provider_factory(), concept["id"])
     evidence = source_context(sources)
     # Never include report description, category, count, preferred answers, learner
@@ -256,7 +263,10 @@ async def review_report(database, provider_factory, identifier):
             require_study_access(connection)
             current = get_concept(connection, concept["id"])
             if accepted:
-                if report["target_kind"] == "lesson":
+                if report["target_kind"] == "connection":
+                    if not connections.apply_correction(connection, report, snapshot, replacement):
+                        status = "stale"
+                elif report["target_kind"] == "lesson":
                     lesson = json.loads(current["lesson"])
                     passage = lesson["sections"][int(report["target_id"])]
                     if passage != snapshot["content"]:

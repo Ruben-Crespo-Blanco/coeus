@@ -1,7 +1,8 @@
 # Round 03 — learning workbench implementation plans
 
-Prepared: **12 December 2026**. Status: **planning requested; implementation not
-started**. These plans are separate from the completed and accepted earlier rounds.
+Prepared: **12 December 2026**. Status: **implementation in progress**. See the
+[implementation and browser record](implementation-record.md). These plans are
+separate from the completed and accepted earlier rounds.
 Requesting a plan does not mark its proposed feature implemented or user-validated.
 
 ## Plans

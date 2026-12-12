@@ -216,6 +216,7 @@ async function displayLesson(lesson, {background = false} = {}) {
   issues($("lesson"), lesson.issues);
   await window.CoeusQuality.lessonTools($("lesson"));
   window.CoeusStudy.lessonTools($("lesson"));
+  window.CoeusDiagnostics.lessonTools($("lesson"));
   window.CoeusLibrary.lessonTools($("lesson"));
   await window.CoeusLibrary.refreshVisuals();
   window.CoeusReference.setLesson(lesson);
@@ -650,6 +651,7 @@ $("delete-course").addEventListener("click", () => run(async () => {
 }));
 $("close-source").addEventListener("click", () => {$("source-panel").hidden = true; $("reference-window").open = false; state.sourceOpener?.focus();});
 
+window.CoeusDiagnostics.init({api,state,element,button,cited,run});
 window.CoeusPassages.init({api,state,element,button,run});
 window.CoeusConversation.init({state,element,button,addMessage});
 window.CoeusAssessments.init({api,state,element,button,run,renderExam});

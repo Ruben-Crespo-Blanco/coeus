@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+SCHEMA_VERSION = 8
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS courses (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, goal TEXT NOT NULL,
@@ -160,6 +162,30 @@ CREATE TABLE IF NOT EXISTS study_sessions (
     id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
     last_seen TEXT NOT NULL, seconds INTEGER NOT NULL, sequence INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS diagnostic_sessions (
+    id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL, summary TEXT, applied INTEGER NOT NULL DEFAULT 0,
+    job_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(concept_id,client_id)
+);
+CREATE TABLE IF NOT EXISTS diagnostic_turns (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES diagnostic_sessions(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0 AND ordinal<5), prompt TEXT NOT NULL,
+    response TEXT, request_id TEXT, answered_at TEXT,
+    UNIQUE(session_id,ordinal), UNIQUE(session_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS concept_connections (
+    id TEXT PRIMARY KEY,
+    left_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    right_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, data TEXT NOT NULL,
+    left_fingerprint TEXT NOT NULL, right_fingerprint TEXT NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0,1)),
+    verification TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(left_id,right_id,kind), CHECK(left_id != right_id)
+);
 """
 
 
@@ -176,8 +202,10 @@ class Database:
         if self.path.exists():
             with sqlite3.connect(self.path) as source:
                 version = source.execute("PRAGMA user_version").fetchone()[0]
+                if version > SCHEMA_VERSION:
+                    raise RuntimeError("This learning profile requires a newer Coeus version.")
                 if (
-                    version < 6
+                    version < SCHEMA_VERSION
                     and source.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='courses'"
                     ).fetchone()
@@ -186,9 +214,13 @@ class Database:
                     directory.mkdir(exist_ok=True)
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
                     prefix = (
-                        "before-course-notebook"
-                        if version == 5
-                        else f"before-section-{1 if version < 2 else 2 if version < 3 else 3 if version < 4 else 4}"
+                        "before-round-03"
+                        if version >= 6
+                        else (
+                            "before-course-notebook"
+                            if version == 5
+                            else f"before-section-{1 if version < 2 else 2 if version < 3 else 3 if version < 4 else 4}"
+                        )
                     )
                     with sqlite3.connect(directory / f"{prefix}-{stamp}.sqlite3") as destination:
                         source.backup(destination)
@@ -251,7 +283,7 @@ class Database:
                             course["id"],
                         ),
                     )
-            connection.execute("PRAGMA user_version = 6")
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @contextmanager
     def connect(self):

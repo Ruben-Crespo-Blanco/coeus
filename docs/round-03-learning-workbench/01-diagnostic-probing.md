@@ -1,6 +1,7 @@
 # LP01 — non-credit diagnostic probing
 
-Prepared: 12 December 2026. Status: planned, not implemented.
+Prepared: 12 December 2026. Status: implemented; isolated browser check passed;
+user validation pending. See the [implementation record](implementation-record.md#lp01--diagnostic-probing).
 Shared delivery rules: [Round 03](README.md).
 
 ## Intended behavior

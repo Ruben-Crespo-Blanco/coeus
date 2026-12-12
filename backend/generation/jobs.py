@@ -23,6 +23,8 @@ JOB_KINDS = frozenset(
         "review",
         "visuals",
         "evaluation",
+        "diagnostic",
+        "connections",
     }
 )
 

@@ -108,7 +108,7 @@ window.CoeusRecovery = (() => {
       if (dismissed.has(job.id)) continue;
       const box = app.element("div", undefined, "job-card");
       const label = ({retrying:"preparing automatically",blocked:"waiting for access",failed:"saved; preparation paused",interrupted:"saved; preparation paused"})[job.status] || job.status;
-      const title = `${({tutor: "Teacher reply", lesson: "Lesson", lesson_prefetch:"Preparing ahead", course: "Course", quality: "Checked alternatives", review: "Evidence review",visuals:"Visual explanations",evaluation:"Learning evaluation",exam:"Fresh test"})[job.kind]} · ${label}`;
+      const title = `${({diagnostic:"Starting-point diagnostic",tutor: "Teacher reply", lesson: "Lesson", lesson_prefetch:"Preparing ahead", course: "Course", quality: "Checked alternatives", review: "Evidence review",visuals:"Visual explanations",evaluation:"Learning evaluation",exam:"Fresh test"})[job.kind]} · ${label}`;
       const controls = app.element("div", undefined, "job-controls");
       const body = app.element("div"); body.id = `job-details-${job.id}`;
       body.hidden = !expanded.has(job.id);

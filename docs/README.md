@@ -1,6 +1,6 @@
 # Documentation
 
-All implemented features and follow-up fixes are **done and user-accepted on
+Features delivered before Round 03 are **done and user-accepted on
 12 December 2026**. See the [acceptance record](acceptance-2026-12-12.md); deferred
 and rejected proposals keep their existing status.
 
@@ -20,7 +20,8 @@ it is not being removed or made optional.
 [Round 03 — learning workbench](round-03-learning-workbench/README.md) contains eight
 separate plans for diagnostics, concept connections, hints, neutral practice, recall
 scheduling, model roles/context, figures/demonstrations and distribution/browser
-regressions. Plans were requested on 12 December 2026; implementation has not started.
+regressions. Implementation is now in progress; per-feature status and browser checks
+are tracked in the [Round 03 record](round-03-learning-workbench/implementation-record.md).
 Their proposed scope is separate from the completed and accepted earlier features.
 
 ## Quality assessments

@@ -10,10 +10,10 @@ from uuid import uuid4
 
 from backend.assessment import preparation, questions
 from backend.assessment.evaluation import EvaluationBank
-from backend.database import Database, encode
+from backend.database import SCHEMA_VERSION, Database, encode
 from backend.errors import DomainError
 from backend.generation import engine, jobs
-from backend.learning import tutor, workspace
+from backend.learning import connections, diagnostics, tutor, workspace
 from backend.learning.visuals import Visual, VisualAudit
 from backend.learning.workspace import CourseNoteEdit
 from backend.policy import require_study_access
@@ -45,6 +45,9 @@ TABLES = (
     "evaluations",
     "evaluation_attempts",
     "study_sessions",
+    "diagnostic_sessions",
+    "diagnostic_turns",
+    "concept_connections",
 )
 
 
@@ -75,6 +78,9 @@ JSON_FIELDS = {
     "visuals": ("data", "audit"),
     "evaluations": ("banks", "audit"),
     "notebook": ("citations",),
+    "diagnostic_sessions": ("summary",),
+    "diagnostic_turns": ("prompt", "response"),
+    "concept_connections": ("data", "verification"),
 }
 
 
@@ -107,7 +113,7 @@ def export_archive(database):
     manifest = {
         "format": "coeus-learning-archive",
         "version": 1,
-        "schema_version": 6,
+        "schema_version": SCHEMA_VERSION,
         "created_at": utc_now(),
         "sha256": hashlib.sha256(content).hexdigest(),
         "credentials_included": False,
@@ -131,12 +137,23 @@ def decode_archive(database, raw):
         if (
             manifest.get("format") != "coeus-learning-archive"
             or manifest.get("version") != 1
-            or manifest.get("schema_version") not in {2, 3, 4, 5, 6}
+            or manifest.get("schema_version") not in range(2, SCHEMA_VERSION + 1)
         ):
             raise ValueError("Unsupported format")
         if manifest.get("sha256") != hashlib.sha256(content).hexdigest():
             raise ValueError("Checksum mismatch")
         data = json.loads(content)
+        if manifest["schema_version"] < 8:
+            data.setdefault("concept_connections", [])
+        concept_ids = {r["id"] for r in data["concepts"]}
+        data["concept_connections"] = [
+            r
+            for r in data["concept_connections"]
+            if r["left_id"] in concept_ids and r["right_id"] in concept_ids
+        ]
+        if manifest["schema_version"] < 7:
+            data.setdefault("diagnostic_sessions", [])
+            data.setdefault("diagnostic_turns", [])
         if manifest["schema_version"] < 6:
             data.setdefault("course_notebooks", [])
         if manifest["schema_version"] == 2:
@@ -213,12 +230,25 @@ def decode_archive(database, raw):
                         )
                     if table == "evaluations":
                         EvaluationBank.model_validate_json(row["banks"])
+                    if table == "diagnostic_sessions":
+                        diagnostics.validate_saved_session(row)
+                    if table == "diagnostic_turns":
+                        diagnostics.validate_saved_turn(row)
+                    if table == "concept_connections":
+                        relation = connections.Relation.model_validate_json(row["data"])
+                        if (relation.left_id, relation.right_id, relation.kind) != (
+                            row["left_id"],
+                            row["right_id"],
+                            row["kind"],
+                        ):
+                            raise ValueError("Connection endpoints do not match their content")
         # Stage a fresh database: never attach or execute a user-supplied SQL database.
         stage = Database(database.path.parent / "restores" / f"check-{uuid4().hex}.sqlite3")
         stage.initialize()
         try:
             with stage.connect() as connection:
                 insert_data(connection, data)
+                diagnostics.validate_library(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("Broken references")
         finally:
@@ -285,6 +315,11 @@ def restore_archive(database, identifier):
     for job in data["jobs"]:
         if job["status"] in {"queued", "running", "cancelling", "retrying"}:
             job["status"] = "interrupted"
+    for diagnostic in data["diagnostic_sessions"]:
+        if diagnostic["state"] == "preparing":
+            diagnostic["state"] = "stopped"
+            diagnostic["revision"] += 1
+            diagnostic["job_id"] = None
     with database.connect() as connection:
         require_idle(connection)
     backup = export_archive(database)

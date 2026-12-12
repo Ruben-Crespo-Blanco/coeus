@@ -94,8 +94,16 @@ def require_study_access(connection):
 
 def authorize_job(connection, kind, owner, payload):
     """Apply ordinary study admission; bounded test/prefetch plans have their own owner."""
-    if kind in {"lesson", "tutor", "quality", "visuals", "evaluation"}:
+    if kind in {"lesson", "tutor", "quality", "visuals", "evaluation", "diagnostic"}:
         require_unlocked(connection, get_concept(connection, owner))
+    if (
+        kind == "diagnostic"
+        and not connection.execute(
+            "SELECT 1 FROM diagnostic_sessions WHERE id=? AND concept_id=? AND revision=? AND state='preparing'",
+            (payload.get("session_id"), owner, payload.get("revision")),
+        ).fetchone()
+    ):
+        raise DomainError("The diagnostic preparation is no longer current.", 409)
     if kind == "review":
         report = connection.execute(
             "SELECT concept_id FROM content_reports WHERE id=?", (owner,)

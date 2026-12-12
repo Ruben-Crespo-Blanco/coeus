@@ -5,7 +5,7 @@ import io
 import json
 import zipfile
 
-from backend.database import Database, encode
+from backend.database import SCHEMA_VERSION, Database, encode
 from tests.conftest import concept_ids, issue, make_pdf
 
 
@@ -70,7 +70,7 @@ def test_course_notebook_round_trip_and_schema_five_compatibility(harness, cours
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         data = json.loads(archive.read("learning.json"))
-    assert manifest["schema_version"] == 6 and data.pop("course_notebooks")
+    assert manifest["schema_version"] == SCHEMA_VERSION and data.pop("course_notebooks")
     manifest["schema_version"] = 5
     content = encode(data).encode()
     manifest["sha256"] = hashlib.sha256(content).hexdigest()
@@ -93,7 +93,7 @@ def test_schema_five_notebook_upgrade_keeps_a_consistent_snapshot(tmp_path):
     database.initialize()
     assert list((tmp_path / "backups").glob("before-course-notebook-*.sqlite3"))
     with database.connect() as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert c.execute("SELECT COUNT(*) FROM course_notebooks").fetchone()[0] == 0
 
 

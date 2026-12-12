@@ -105,7 +105,7 @@ function workspace(storage = new Map(), active = null) {
   vm.runInContext(fs.readFileSync("backend/static/assessments.js", "utf8"), context);
   vm.runInContext(fs.readFileSync("backend/static/passages.js", "utf8"), context);
   vm.runInContext(fs.readFileSync("backend/static/conversation.js", "utf8"), context);
-  for(const name of ["test-interface","activity","settings","reading"]) vm.runInContext(fs.readFileSync(`backend/static/${name}.js`,"utf8"),context);
+  for(const name of ["test-interface","activity","settings","reading","diagnostics"]) vm.runInContext(fs.readFileSync(`backend/static/${name}.js`,"utf8"),context);
   return {context, fields, storage, document, requests, requestBodies, responses, window, ui: window.CoeusWorkspace};
 }
 

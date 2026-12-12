@@ -11,11 +11,13 @@ import backend.assessment.evaluation as assessment_evaluation
 import backend.assessment.preparation as assessment_preparation
 import backend.assessment.questions as assessment_questions
 import backend.assessment.reviews as assessment_reviews
+import backend.learning.connections as learning_connections
 import backend.learning.courses as learning_courses
+import backend.learning.diagnostics as learning_diagnostics
 import backend.learning.lessons as learning_lessons
 import backend.learning.tutor as learning_tutor
 import backend.learning.visuals as learning_visuals
-from backend.api import assessments, courses, library, study
+from backend.api import assessments, connections, courses, library, study
 from backend.api import settings as settings_api
 from backend.api.http import STATIC, register_http
 from backend.config import Settings
@@ -83,6 +85,12 @@ def create_app(
         return app.state.provider_factory(headers)
 
     handlers = {
+        "connections": JobHandler(
+            partial(learning_connections.run_job, database=database), needs_input=True
+        ),
+        "diagnostic": JobHandler(
+            partial(learning_diagnostics.run_job, database=database), needs_input=True
+        ),
         "course": JobHandler(
             partial(learning_courses.run_course_job, database=database, settings=settings),
             needs_input=True,
@@ -128,6 +136,8 @@ def create_app(
     }
 
     def authorize_job(connection, kind, owner, payload):
+        if kind == "connections":
+            learning_connections.job_scope(connection, owner, payload)
         authorize_study_job(connection, kind, owner, payload)
         assessment_preparation.authorize_job(connection, kind, owner, payload)
 
@@ -144,7 +154,7 @@ def create_app(
         assessment_preparation.continue_preload, manager
     )
     app.state.jobs = manager
-    for api in (courses, study, assessments, settings_api, library):
+    for api in (courses, study, assessments, settings_api, library, connections):
         app.include_router(api.router)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
     register_http(app)
