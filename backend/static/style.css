@@ -153,3 +153,27 @@ html{scroll-padding-top:var(--assessment-toolbar-height,0px)}
 .chat-body > * {flex-shrink:0}
 .chat-body > .conversation {flex:none;overflow:visible}
 .chat-body > .compact-actions {position:sticky;top:0;z-index:1;background:var(--surface);padding:.4rem 1rem;margin:0}
+
+/* The connection list provides the same navigation as the bounded map. */
+.connections-map-scroll {overflow:auto; max-height:28rem; border:1px solid var(--line); border-radius:12px; margin-block:1rem;}
+.connections-map-scroll svg {display:block;max-width:none;}
+.connections-map-scroll [role="button"] {cursor:pointer;}
+#connections-content > .compact-actions {flex-wrap:wrap;}
+#connections-content label {display:flex;align-items:center;gap:.5rem;}
+#connections-content input[type="checkbox"] {width:auto;}
+
+.assistance-tools {margin-block:.7rem;border-top:1px solid var(--line);padding-top:.6rem;}
+.assistance-label {font-weight:650;color:var(--accent);}
+.assistance-tools button {margin:.3rem .3rem .3rem 0;}
+
+#practice-canvas {display:block;width:100%;max-width:640px;height:auto;background:white;border:1px solid var(--line);touch-action:none;}
+.practice-coordinates {display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:.5rem;}
+#practice-results img {display:block;max-width:100%;height:auto;}
+#practice-results pre,#practice-code {font-family:ui-monospace,Consolas,monospace;white-space:pre;overflow:auto;max-width:100%;}
+#practice-panel textarea {width:100%;}
+#practice-results button {margin:.3rem .3rem .3rem 0;}
+
+#model-roles-list form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:.6rem 1rem;}
+#model-roles-list form label:first-child {grid-column:1/-1;}
+#model-roles-list input[type="checkbox"] {width:auto;margin-inline:.6rem;}
+#settings-aggregate {border-top:1px solid var(--line);padding-top:1rem;}

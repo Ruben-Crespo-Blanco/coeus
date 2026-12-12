@@ -105,7 +105,7 @@ function workspace(storage = new Map(), active = null) {
   vm.runInContext(fs.readFileSync("backend/static/assessments.js", "utf8"), context);
   vm.runInContext(fs.readFileSync("backend/static/passages.js", "utf8"), context);
   vm.runInContext(fs.readFileSync("backend/static/conversation.js", "utf8"), context);
-  for(const name of ["test-interface","activity","settings","reading","diagnostics"]) vm.runInContext(fs.readFileSync(`backend/static/${name}.js`,"utf8"),context);
+  for(const name of ["test-interface","activity","settings","reading","diagnostics","connections","assistance","practice","model-roles"]) vm.runInContext(fs.readFileSync(`backend/static/${name}.js`,"utf8"),context);
   return {context, fields, storage, document, requests, requestBodies, responses, window, ui: window.CoeusWorkspace};
 }
 
@@ -155,6 +155,24 @@ async function boot(harness) {
   assert.equal(vm.runInContext("state.busy", harness.context), false);
   assert.equal(harness.fields.get("status").textContent, "");
 }
+
+test("connections read is explicit and its study controls disappear during a test", async () => {
+  const harness=workspace();await boot(harness);
+  vm.runInContext('state.course={id:"course"};state.concept="lesson";',harness.context);
+  const path="/api/courses/course/connections?across=false&center=&node_offset=0&edge_offset=0&hidden=false";
+  harness.responses[path]={nodes:[{id:"lesson",title:"Forces",course_id:"course",course_title:"Mechanics",mastered:false,url:"/courses/course/lessons/lesson"}],edges:[],node_count:1,edge_count:0,next_node_offset:null,next_edge_offset:null};
+  assert.equal(harness.requests.some(p=>p.includes("/connections")),false);
+  await harness.window.CoeusConnections.open();
+  assert.equal(harness.fields.get("connections-panel").hidden,false);
+  assert.equal(harness.document.getElementById("build-connections").disabled,true);
+  assert.equal(harness.requests.filter(p=>p.includes("/connections")).length,1);
+  harness.ui.setExamMode(true);
+  assert.equal(harness.fields.get("connections-panel").hidden,true);
+  assert.equal(harness.fields.get("connections-panel").inert,true);
+  assert.equal(harness.fields.get("connections-button").hidden,true);
+  await harness.window.CoeusConnections.open();
+  assert.equal(harness.requests.filter(p=>p.includes("/connections")).length,1);
+});
 
 test("complete frontend initializes with settings in the top bar", async () => {
   const harness = workspace();
@@ -1194,4 +1212,127 @@ test("notebook preview renders emphasis and return links without executable mark
   assert.ok(all.some(n=>n.tag==="strong"&&n.textContent==="Reasoning"));
   assert.equal(all.filter(n=>n.tag==="a").length,1);
   assert.equal(all.some(n=>n.tag==="img"||n.tag==="script"),false);
+});
+
+test("voluntary hints save the teacher draft and request only the next explicit rung", async()=>{
+  const h=workspace();await boot(h);
+  vm.runInContext('state.course={id:"course",plan:{title:"Mechanics"}};state.concept="lesson";',h.context);
+  h.fields.get("message").value="An unfinished follow-up, kept while asking for help.";
+  const path="/api/concepts/lesson/messages/1/assistance";
+  h.responses[path]={revision:1,level:0,pending:"help",events:[{id:"help",state:"preparing",job_id:"hint-job"}]};
+  h.responses["/api/concepts/lesson/conversation"].messages=[{id:1,role:"user",status:"answered",content:"I tried balancing the forces.",assistance:h.responses[path]}];
+  h.window.CoeusConversation.render([{id:1,role:"user",status:"answered",content:"I tried balancing the forces.",assistance:{revision:0,level:0,events:[]}}],null);
+  const controls=descendants(h.fields.get("conversation"));
+  assert.equal(h.requests.includes(path),false);
+  controls.find(n=>n.tag==="button"&&n.textContent==="Give me a hint").emit("click");await settle();
+  assert.equal(h.requestBodies.get(path).level,1);
+  assert.equal(h.requestBodies.get(path).revision,0);
+  assert.equal(h.requestBodies.get("/api/concepts/lesson/draft").text,h.fields.get("message").value);
+  assert.equal(h.fields.get("message").value,"An unfinished follow-up, kept while asking for help.");
+});
+
+test("returning from help makes an older saved attempt reachable",async()=>{
+  const h=workspace();await boot(h);
+  vm.runInContext('state.course={id:"course"};state.concept="lesson";',h.context);
+  const rows=Array.from({length:60},(_,index)=>({id:index+1,role:"user",status:"answered",content:`Saved attempt ${index+1}`}));
+  h.window.CoeusConversation.render(rows,null);
+  assert.equal(descendants(h.fields.get("conversation")).some(n=>n.id==="message-1"),false);
+  h.window.CoeusConversation.showMessage(1);
+  assert.equal(descendants(h.fields.get("conversation")).some(n=>n.id==="message-1"),true);
+  assert.equal(vm.runInContext('state.focusAfter',h.context),"message-1");
+});
+
+test("opening practice reads saved state without generating and is blocked during tests",async()=>{
+  const h=workspace();await boot(h);
+  vm.runInContext('state.course={id:"course"};state.concept="lesson";',h.context);
+  const path="/api/concepts/lesson/practice?offset=0";
+  h.responses[path]={sessions:[],next_offset:null};
+  await h.window.CoeusPractice.open();
+  assert.equal(h.fields.get("practice-panel").hidden,false);
+  assert.match(h.fields.get("practice-status").textContent,/does not generate/);
+  assert.equal(h.requests.filter(request=>request.includes("/practice")).length,1);
+  h.ui.setExamMode(true);
+  assert.equal(h.fields.get("practice-panel").hidden,true);
+  assert.equal(h.fields.get("practice-panel").inert,true);
+  await h.window.CoeusPractice.open();
+  assert.equal(h.requests.filter(request=>request.includes("/practice")).length,1);
+});
+
+test("practice working flushes to its own draft without submitting or grading",async()=>{
+  const h=workspace();await boot(h);
+  vm.runInContext('state.course={id:"course"};state.concept="lesson";',h.context);
+  const saved={id:"practice",concept_id:"lesson",kind:"proof",state:"active",revision:1,authority:"Advisory only",draft:{reasoning:"First argument",code:"",language:"python",drawing:null,description:""},problem:{text:"Explain a force diagram.",citations:[]},submissions:[]};
+  h.responses["/api/concepts/lesson/practice?offset=0"]={sessions:[{id:"practice",kind:"proof",state:"active",created_at:"2026-12-13"}],next_offset:null};
+  h.responses["/api/practice/practice"]=saved;
+  h.responses["/api/practice/practice/draft"]=options=>({status:200,ok:true,json:async()=>({...saved,revision:2,draft:JSON.parse(options.body).work})});
+  await h.window.CoeusPractice.open();
+  h.fields.get("practice-reasoning").value="A revised argument with a counterexample.";
+  h.fields.get("practice-reasoning").emit("input");
+  await h.window.CoeusPractice.flush();
+  assert.equal(h.requestBodies.get("/api/practice/practice/draft").work.reasoning,"A revised argument with a counterexample.");
+  assert.equal(h.requestBodies.get("/api/practice/practice/draft").revision,1);
+  assert.equal(h.requests.some(request=>request.endsWith("/submissions")),false);
+  assert.match(h.fields.get("practice-save-status").textContent,/saved/);
+});
+
+test("a drawing stroke waits for the raster restored by Undo",async()=>{
+  const h=workspace();await boot(h);
+  vm.runInContext('state.course={id:"course"};state.concept="lesson";',h.context);
+  const saved={id:"drawing",concept_id:"lesson",kind:"drawing",state:"active",revision:1,authority:"Advisory only",draft:{reasoning:"",code:"",language:"python",drawing:null,description:"Force arrows"},problem:{text:"Describe opposing forces.",citations:[]},submissions:[]};
+  h.responses["/api/concepts/lesson/practice?offset=0"]={sessions:[{id:"drawing",kind:"drawing",state:"active",created_at:"2026-12-13"}],next_offset:null};
+  h.responses["/api/practice/drawing"]=saved;
+  h.responses["/api/practice/drawing/draft"]=options=>({status:200,ok:true,json:async()=>({...saved,revision:2,draft:JSON.parse(options.body).work})});
+  const canvas=h.fields.get("practice-canvas"),snapshots=new Map(),images=[];
+  let pixels=[],stroke=0,serial=0;
+  canvas.getContext=()=>({fillRect(){pixels=[];},beginPath(){},moveTo(){},lineTo(){},stroke(){pixels.push(++stroke);},drawImage(image){pixels=[...snapshots.get(image.src.split(",")[1])];}});
+  canvas.toDataURL=()=>{const id=`snapshot-${++serial}`;snapshots.set(id,[...pixels]);return `data:image/png;base64,${id}`;};
+  h.context.Image=class {width=640;height=400;set src(value){this.value=value;images.push(this);}get src(){return this.value;}};
+  await h.window.CoeusPractice.open();
+  h.fields.get("practice-add-line").emit("click");await settle();
+  h.fields.get("practice-add-line").emit("click");await settle();
+  assert.deepEqual(pixels,[1,2]);
+  h.fields.get("practice-drawing-undo").emit("click");
+  h.fields.get("practice-add-line").emit("click");await settle();
+  assert.deepEqual(pixels,[],"the restored raster has not finished decoding yet");
+  images.at(-1).onload();await settle();
+  assert.deepEqual(pixels,[1,3],"the restored line and the new line must both survive");
+  await h.window.CoeusPractice.flush();
+});
+
+test("task model settings load without inference and explicit saves omit inherited keys",async()=>{
+  const h=workspace();await boot(h);
+  h.responses["/api/model-roles"]={notice:"Saved jobs retain their routes",roles:[{role:"tutoring",title:"Teaching",inherit:true,revision:0,connection:null,effective:{provider:"deepseek",model:"deepseek-flash",base_url:""}}]};
+  assert.equal(h.requests.includes("/api/model-roles"),false);
+  await h.window.CoeusModelRoles.load();
+  const all=descendants(h.fields.get("model-roles-list")),form=all.find(node=>node.tag==="form");
+  const checkbox=all.find(node=>node.type==="checkbox"),password=all.find(node=>node.type==="password");
+  assert.equal(checkbox.checked,true);assert.equal(password.disabled,true);
+  password.value="must-not-be-saved-for-inheritance";
+  h.responses["/api/model-roles/tutoring"]={inherit:true,connection:null,revision:1};
+  form.emit("submit");await settle();
+  assert.equal(h.requestBodies.get("/api/model-roles/tutoring").api_key,"");
+  assert.equal(h.requests.some(path=>path.endsWith("/check")),false);
+});
+
+test("context inspection renders private metadata and closes when a scored test starts",async()=>{
+  const h=workspace();await boot(h);
+  h.responses["/api/jobs/job/context"]=[{role:"checking",provider:"openai",model:"judge",stage:"FreshTestAudit",created_at:"2026-12-13",cached:false,private:true,source_count:1,role_revision:2,route_revision:1,inherited:false,estimated_input_tokens:100,estimated_output_reserve:12000,estimation:"Estimate only",scope:"Private generation metadata only"}];
+  await h.window.CoeusModelRoles.inspect("/api/jobs/job/context");
+  assert.equal(h.fields.get("context-dialog").open,true);
+  assert.equal(descendants(h.fields.get("context-content")).some(node=>node.tag==="button"),false);
+  assert.ok(descendants(h.fields.get("context-content")).some(node=>node.textContent.includes("Private generation metadata only")));
+  h.ui.setExamMode(true);
+  assert.equal(h.fields.get("context-dialog").open,false);
+  assert.equal(h.fields.get("context-content").children.length,0);
+});
+
+test("explicit model rerouting saves the selected connection and uses the revision action",async()=>{
+  const h=workspace();await boot(h);
+  h.responses["/api/jobs"]=[{id:"route-task",kind:"tutor",owner_id:"lesson",status:"failed",error:"Route unavailable",updated_at:"2026-12-13T00:00:00Z"}];
+  h.responses["/api/jobs/route-task/resume?use_current=true"]={id:"route-task",status:"queued"};
+  await h.window.CoeusRecovery.loadJobs();
+  const button=descendants(h.fields.get("jobs-list")).find(node=>node.tag==="button"&&node.textContent==="Resume with current model settings");
+  button.emit("click");await settle();
+  assert.ok(h.requests.includes("/api/jobs/route-task/resume?use_current=true"));
+  assert.equal(h.fields.get("status").textContent,"");
 });

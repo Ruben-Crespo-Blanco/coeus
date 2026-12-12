@@ -1,6 +1,7 @@
 # LP02 — explanatory dependency map
 
-Prepared: 12 December 2026. Status: planned, not implemented.
+Prepared: 12 December 2026. Status: implemented; isolated browser walkthrough
+passed. User validation pending. See the [verification record](implementation-record.md).
 Shared delivery rules: [Round 03](README.md).
 
 ## Intended behavior

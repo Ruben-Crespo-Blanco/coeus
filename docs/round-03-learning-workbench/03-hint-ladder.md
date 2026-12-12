@@ -1,6 +1,8 @@
 # LP03 — explicit hint ladder
 
-Prepared: 12 December 2026. Status: planned, not implemented.
+Prepared: 12 December 2026. Status: implemented for tutor and open-practice
+attempts; isolated browser walkthroughs passed; user validation pending.
+See the [verification record](implementation-record.md).
 Shared delivery rules: [Round 03](README.md).
 
 ## Intended behavior

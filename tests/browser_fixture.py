@@ -14,10 +14,12 @@ from pypdf import PdfReader, PdfWriter
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.generation.providers import CredentialStore, HTTPProvider
+from backend.errors import DomainError
+from backend.generation.providers import CredentialStore, HTTPProvider, ProviderConfig
+from backend.generation.usage import current_meter
 from tests.conftest import NoResearch, concept_ids, make_pdf
-from tests.diagnostic_provider import DiagnosticProvider
 from tests.test_credentials_and_tutor import TestKeyring
+from tests.workbench_provider import WorkbenchProvider
 
 
 def create_fixture_app(profile):
@@ -43,13 +45,37 @@ def create_fixture_app(profile):
     # Guard the real transport even if a future route bypasses the injected factory.
     HTTPProvider.generate = refuse_live_call
     HTTPProvider.list_models = refuse_live_call
-    provider = DiagnosticProvider()
+    provider = WorkbenchProvider()
+
+    class FixtureConnection:
+        def __init__(self, headers):
+            selected = headers.get("x-ai-provider") or "compatible"
+            self.config = ProviderConfig(
+                selected,
+                headers.get("x-ai-model") or "fixture-model",
+                api_key="fixture-only-key",
+                base_url=(headers.get("x-ai-base-url") or "http://127.0.0.1:1/v1")
+                if selected == "compatible"
+                else "",
+            )
+
+        async def generate(self, *args, **kwargs):
+            if self.config.model == "fixture-blocked":
+                raise DomainError("Synthetic route is unavailable.", 409, recovery="credentials")
+            meter = current_meter.get()
+            ticket = meter.begin(self.config) if meter else None
+            try:
+                return await provider.generate(*args, **kwargs)
+            finally:
+                if ticket:
+                    meter.finish(ticket, {"input_tokens": 8, "output_tokens": 5})
+
     settings = Settings(
         data_dir=profile, external_research=False, automatic_generation_recovery=False
     )
     app = create_app(
         settings,
-        lambda headers: provider,
+        FixtureConnection,
         NoResearch(),
         CredentialStore(profile, TestKeyring()),
         tutor_research=NoResearch(),
@@ -74,6 +100,22 @@ def create_fixture_app(profile):
             course = response.json()
             concept = concept_ids(course)[0]
             client.post(f"/api/concepts/{concept}/lesson").raise_for_status()
+            other_response = client.post(
+                "/api/courses",
+                files={"file": ("dynamics.pdf", pdf.getvalue(), "application/pdf")},
+                data={"goal": "Compare dynamics with mechanics", "retain_pdf": "true"},
+            )
+            other_response.raise_for_status()
+            other = other_response.json()
+            other_concept = concept_ids(other)[0]
+            client.post(f"/api/concepts/{other_concept}/lesson").raise_for_status()
+            with app.state.database.connect() as connection:
+                plan = other["plan"]
+                plan["title"] = "Dynamics"
+                connection.execute(
+                    "UPDATE courses SET title=?,plan=? WHERE id=?",
+                    ("Dynamics", json.dumps(plan), other["id"]),
+                )
             client.put(
                 f"/api/courses/{course['id']}/notebook",
                 json={
@@ -94,7 +136,15 @@ def create_fixture_app(profile):
                         (concept, json.dumps(message)),
                     )
             (profile / "seeded.json").write_text(
-                json.dumps({"course_id": course["id"], "concept_id": concept}), encoding="utf-8"
+                json.dumps(
+                    {
+                        "course_id": course["id"],
+                        "concept_id": concept,
+                        "comparison_course_id": other["id"],
+                        "comparison_concept_id": other_concept,
+                    }
+                ),
+                encoding="utf-8",
             )
     return app
 

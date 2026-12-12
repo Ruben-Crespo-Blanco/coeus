@@ -107,7 +107,7 @@ function issues(parent, items) {
 }
 
 function hidePanels() {
-  for (const id of ["lesson-panel", "exam-panel", "result-panel", "history-panel", "source-panel", "generation-panel"]) $(id).hidden = true;
+  for (const id of ["practice-panel", "connections-panel", "lesson-panel", "exam-panel", "result-panel", "history-panel", "source-panel", "generation-panel"]) $(id).hidden = true;
 }
 
 async function listCourses() {
@@ -217,6 +217,8 @@ async function displayLesson(lesson, {background = false} = {}) {
   await window.CoeusQuality.lessonTools($("lesson"));
   window.CoeusStudy.lessonTools($("lesson"));
   window.CoeusDiagnostics.lessonTools($("lesson"));
+  window.CoeusPractice.lessonTools($("lesson"));
+  window.CoeusModelRoles.lessonTools($("lesson"));
   window.CoeusLibrary.lessonTools($("lesson"));
   await window.CoeusLibrary.refreshVisuals();
   window.CoeusReference.setLesson(lesson);
@@ -651,11 +653,15 @@ $("delete-course").addEventListener("click", () => run(async () => {
 }));
 $("close-source").addEventListener("click", () => {$("source-panel").hidden = true; $("reference-window").open = false; state.sourceOpener?.focus();});
 
+window.CoeusModelRoles.init({api,state,element,button,run,saveConnection,showSource});
+window.CoeusAssistance.init({api,state,element,button,run,restoreConversation,saveConnection});
+window.CoeusPractice.init({api,state,element,button,cited,run,saveConnection});
+window.CoeusConnections.init({api,state,element,button,cited,link,run,saveConnection});
 window.CoeusDiagnostics.init({api,state,element,button,cited,run});
 window.CoeusPassages.init({api,state,element,button,run});
 window.CoeusConversation.init({state,element,button,addMessage});
 window.CoeusAssessments.init({api,state,element,button,run,renderExam});
-window.CoeusRecovery.init({api, state, element, button, link, renderExam, listCourses, openLesson, restoreConversation, answers: draftAnswers});
+window.CoeusRecovery.init({api, state, element, button, link, renderExam, listCourses, openLesson, restoreConversation, saveConnection, answers: draftAnswers});
 window.CoeusQuality.init({api, state, element, button, cited, run, saveConnection});
 window.CoeusStudy.init({api, state, element, button, link, cited, run, saveConnection});
 window.CoeusActivity.init({state,element,button});
@@ -700,6 +706,7 @@ run(async () => {
       const params=new URLSearchParams(window.location.search);
       if(params.get("source"))await showSource({source_id:params.get("source"),page:Number(params.get("page")),quote:params.get("quote")||""});
 
+      if(window.location.hash==="#practice")await window.CoeusPractice.open();
       if(window.location.hash){const target=document.getElementById(window.location.hash.slice(1));if(target){target.setAttribute("tabindex","-1");target.scrollIntoView();state.focusAfter=target.id;}}
       if (new URLSearchParams(window.location.search).get("activity") === "recall" && !$("recall-button").disabled) await startExam("concept", state.concept, "recall");
     }

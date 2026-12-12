@@ -1,6 +1,7 @@
 # LP06 — model-role routing and context inspection
 
-Prepared: 12 December 2026. Status: planned, not implemented.
+Prepared: 12 December 2026. Status: implemented and isolated-browser checked on
+13 December; user validation pending. See the [verification record](implementation-record.md).
 Shared delivery rules: [Round 03](README.md).
 
 ## Intended behavior

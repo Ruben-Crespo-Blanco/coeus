@@ -19,7 +19,8 @@ window.CoeusConversation = (() => {
     if (!messages.length && opening) app.addMessage("assistant", opening);
     for (const message of messages.slice(-limit)) {
       const box = app.addMessage(message.role, message.content);
-      box.id = `message-${message.id}`;
+      box.id = `message-${message.id}`;box.tabIndex=-1;
+      window.CoeusAssistance.tools(box,message);
       box.append(window.CoeusLibrary.bookmark("message", message.id));
       if (message.role === "assistant") {
         box.append(app.button("Copy response", async () => {
@@ -40,6 +41,13 @@ window.CoeusConversation = (() => {
     following = true;
     $("teacher-scroll").scrollTop = $("teacher-scroll").scrollHeight;
     $("conversation-new").hidden = true;
+  }
+  function showMessage(id) {
+    const index=messages.findIndex(message=>String(message.id)===String(id));
+    if(index<0)return;
+    limit=Math.max(limit,messages.length-index);following=false;render(messages,opening);
+    document.getElementById(`message-${id}`)?.scrollIntoView({block:"nearest"});
+    app.state.focusAfter=`message-${id}`;
   }
   function find(direction) {
     const query = $("conversation-query").value.trim().toLocaleLowerCase();
@@ -74,5 +82,5 @@ window.CoeusConversation = (() => {
       log.scrollTop = oldTop + (log.scrollHeight || 0) - oldHeight;
     });
   }
-  return {init, render};
+  return {init, render, showMessage};
 })();

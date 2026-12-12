@@ -94,6 +94,7 @@ def generation(request: Request, generation_id: str):
     # Metadata only: drafts can contain test answer keys and remain private in SQLite.
     database = request.app.state.database
     with database.connect() as connection:
+        require_study_access(connection)
         row = connection.execute(
             "SELECT id, stage, provider, model, status, created_at, updated_at, diagnostics FROM generations WHERE id = ?",
             (generation_id,),
@@ -145,9 +146,11 @@ async def cancel(request: Request, identifier: str):
 
 
 @router.post("/api/jobs/{identifier}/resume")
-def resume(identifier: str, request: Request):
+def resume(identifier: str, request: Request, use_current: bool = False):
     manager = request.app.state.jobs
-    return manager.resume(identifier, provider_config(request))
+    return manager.resume(
+        identifier, provider_config(request) if use_current else None, use_current=use_current
+    )
 
 
 @router.get("/api/jobs/{identifier}/events")

@@ -9,6 +9,7 @@ import httpx
 from backend.database import encode
 from backend.errors import ContentValidationError, DomainError
 from backend.generation.engine import GenerationEngine
+from backend.learning import assistance
 from backend.learning.diagnostics import focus as diagnostic_focus
 from backend.learning.progress import hypotheses
 from backend.materials import (
@@ -135,6 +136,8 @@ def conversation(database, concept_id):
             ],
         }
         for message in result["messages"]:
+            if message["role"] == "user" and message["status"] == "answered":
+                message["assistance"] = assistance.metadata(connection, message["id"])
             request = connection.execute(
                 "SELECT data FROM app_state WHERE key=?", (f"tutor-search:{message['id']}",)
             ).fetchone()
@@ -198,7 +201,7 @@ async def reply(
         failures = json.loads(concept["failed_questions"])
         sources = concept_sources(connection, concept, cited_source_ids(lesson))
         messages = connection.execute(
-            "SELECT role, body FROM messages WHERE concept_id = ? AND id != ? ORDER BY id DESC LIMIT 20",
+            "SELECT id, role, body FROM messages WHERE concept_id = ? AND id != ? ORDER BY id DESC LIMIT 20",
             (concept_id, message_id),
         ).fetchall()
         goal = connection.execute(
@@ -207,6 +210,20 @@ async def reply(
         state = json.loads(concept["tutor_state"])
         context = context_for_concept(connection, concept)
         context["diagnostic_focus"] = diagnostic_focus(connection, concept)
+        context["assistance"] = assistance.context(connection, concept_id)
+        history_manifest = {
+            "message_ids": [r["id"] for r in reversed(messages)],
+            "current_message_id": message_id,
+            "summary_version": str(state.get("updated_at", "none")),
+            "omitted_older_messages": max(
+                0,
+                connection.execute(
+                    "SELECT COUNT(*) FROM messages WHERE concept_id=? AND id!=?",
+                    (concept_id, message_id),
+                ).fetchone()[0]
+                - len(messages),
+            ),
+        }
         candidates = connection.execute(
             "SELECT id, label, explanation FROM learning_gaps WHERE course_id=? AND status='active' ORDER BY updated_at DESC LIMIT 20",
             (concept["course_id"],),
@@ -256,6 +273,7 @@ async def reply(
             state,
             context,
             mode,
+            manifest=history_manifest,
         )
     except Exception:
         with database.connect() as connection:
@@ -275,6 +293,7 @@ async def reply(
             "You’ve demonstrated explanation, application, and reasoning. Take the test to check your understanding and unlock the next step."
         )
     new_state = {
+        "assistance": context["assistance"],
         **assessment,
         "ready_for_test": ready,
         "teaching_mode": mode,
@@ -318,6 +337,8 @@ async def generate_turn(
     state,
     context,
     mode="auto",
+    *,
+    manifest=None,
 ):
     provider = provider() if callable(provider) else provider
 
@@ -366,7 +387,13 @@ async def generate_turn(
         Guide a finite progression: first check explanation in the learner's own words,
         then application to a new example, then reasoning about why an approach works
         or why an alternative fails. Track this with understanding.demonstrated and
-        remaining_gaps. Credit only abilities evidenced in the learner's actual replies,
+        remaining_gaps.
+        The context assistance record identifies help on specific saved attempts.
+        Clarification is not a scored failure. Do not count a hinted or revealed
+        solution as unaided reasoning, even if the learner claims otherwise. Keep
+        assistance separate from demonstrated independent application; invite a
+        different voluntary application when useful, without a fixed question quota.
+        Credit only abilities evidenced in the learner's actual replies,
         never politeness, a claim to understand, your own explanations, or requests to
         skip ahead. Carry prior demonstrated understanding forward, but revise it if
         new mistakes appear. Keep a compact factual summary so earlier reasoning is
@@ -419,6 +446,7 @@ async def generate_turn(
             }
         ),
         TutorTurn,
+        manifest=manifest,
         validator=validate_turn,
     )
 

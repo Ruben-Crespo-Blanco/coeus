@@ -12,8 +12,16 @@ from backend.assessment import preparation, questions
 from backend.assessment.evaluation import EvaluationBank
 from backend.database import SCHEMA_VERSION, Database, encode
 from backend.errors import DomainError
-from backend.generation import engine, jobs
-from backend.learning import connections, diagnostics, tutor, workspace
+from backend.generation import context, engine, jobs, routing
+from backend.learning import (
+    assistance,
+    connections,
+    diagnostics,
+    practice,
+    practice_help,
+    tutor,
+    workspace,
+)
 from backend.learning.visuals import Visual, VisualAudit
 from backend.learning.workspace import CourseNoteEdit
 from backend.policy import require_study_access
@@ -48,6 +56,12 @@ TABLES = (
     "diagnostic_sessions",
     "diagnostic_turns",
     "concept_connections",
+    "assistance_events",
+    "practice_sessions",
+    "practice_problems",
+    "practice_submissions",
+    "practice_help",
+    "request_manifests",
 )
 
 
@@ -81,6 +95,12 @@ JSON_FIELDS = {
     "diagnostic_sessions": ("summary",),
     "diagnostic_turns": ("prompt", "response"),
     "concept_connections": ("data", "verification"),
+    "assistance_events": ("verification",),
+    "practice_sessions": ("draft",),
+    "practice_problems": ("data", "verification"),
+    "practice_submissions": ("work", "feedback"),
+    "practice_help": ("response", "verification"),
+    "request_manifests": ("data",),
 }
 
 
@@ -143,6 +163,18 @@ def decode_archive(database, raw):
         if manifest.get("sha256") != hashlib.sha256(content).hexdigest():
             raise ValueError("Checksum mismatch")
         data = json.loads(content)
+        if manifest["schema_version"] < 11:
+            data.setdefault("request_manifests", [])
+        if manifest["schema_version"] < 10:
+            for table in (
+                "practice_sessions",
+                "practice_problems",
+                "practice_submissions",
+                "practice_help",
+            ):
+                data.setdefault(table, [])
+        if manifest["schema_version"] < 9:
+            data.setdefault("assistance_events", [])
         if manifest["schema_version"] < 8:
             data.setdefault("concept_connections", [])
         concept_ids = {r["id"] for r in data["concepts"]}
@@ -215,12 +247,11 @@ def decode_archive(database, raw):
                     }:
                         raise ValueError("Invalid source policy")
                     if table == "jobs":
-                        if row["kind"] not in jobs.JOB_KINDS or set(json.loads(row["config"])) - {
-                            "provider",
-                            "model",
-                            "base_url",
-                        }:
+                        if row["kind"] not in jobs.JOB_KINDS:
                             raise ValueError("Invalid job configuration")
+                        routing.validate_snapshot(json.loads(row["config"]))
+                    if table == "request_manifests":
+                        context.RequestManifest.model_validate_json(row["data"])
                     if table == "visuals":
                         Visual.model_validate_json(row["data"])
                         VisualAudit.model_validate_json(row["audit"])
@@ -249,6 +280,10 @@ def decode_archive(database, raw):
             with stage.connect() as connection:
                 insert_data(connection, data)
                 diagnostics.validate_library(connection)
+                assistance.validate_library(connection)
+                practice.validate_library(connection)
+                practice_help.validate_library(connection)
+                context.validate_library(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("Broken references")
         finally:
@@ -320,6 +355,13 @@ def restore_archive(database, identifier):
             diagnostic["state"] = "stopped"
             diagnostic["revision"] += 1
             diagnostic["job_id"] = None
+    for event in data["assistance_events"]:
+        if event["state"] == "preparing":
+            event["state"] = "stopped"
+    for session in data["practice_sessions"]:
+        if session["state"] in {"preparing", "active"}:
+            session["state"] = "stopped"
+            session["revision"] += 1
     with database.connect() as connection:
         require_idle(connection)
     backup = export_archive(database)

@@ -1,6 +1,9 @@
 # LP04 — richer progress-neutral practice
 
-Prepared: 12 December 2026. Status: planned, not implemented.
+Prepared: 12 December 2026. Status: text/proof, code review and text-reviewed
+drawing slice implemented and browser checked on 13 December; user validation
+pending. **Isolated execution remains pending, so LP04 is not complete.** See the
+[implementation record](implementation-record.md).
 Shared delivery rules: [Round 03](README.md).
 
 ## Intended behavior

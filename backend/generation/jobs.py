@@ -9,7 +9,7 @@ from uuid import uuid4
 from backend.database import digest, encode
 from backend.errors import DomainError
 from backend.policy import require_study_access
-from backend.runtime import event, pause, progress, stream, utc_now
+from backend.runtime import event, generation_job, pause, progress, stream, utc_now
 
 # Persisted task kinds, shared with archive validation.
 JOB_KINDS = frozenset(
@@ -24,6 +24,10 @@ JOB_KINDS = frozenset(
         "visuals",
         "evaluation",
         "diagnostic",
+        "hint",
+        "practice_problem",
+        "practice_feedback",
+        "practice_hint",
         "connections",
     }
 )
@@ -183,6 +187,7 @@ class JobScheduler:
         find_pending,
         on_success=None,
         describe=None,
+        admit_config=None,
     ):
         self.database, self.settings, self.factory = database, settings, factory
         self.handlers = handlers
@@ -190,6 +195,7 @@ class JobScheduler:
         self.find_pending = find_pending
         self.on_success = on_success or {}
         self.describe = describe
+        self.admit_config = admit_config or (lambda value: value)
         self.runner = None
         self.active = None
         self.active_id = None
@@ -226,8 +232,11 @@ class JobScheduler:
 
     def enqueue(self, kind, owner, config, payload):
         clean_config = {
-            key: config[key] for key in ("provider", "model", "base_url") if key in config
+            key: config[key]
+            for key in ("provider", "model", "base_url", "role_routes", "route_revision")
+            if key in config
         }
+        clean_config = self.admit_config(clean_config)
         key_payload = {key: value for key, value in payload.items() if key != "filename"}
         key = digest({"kind": kind, "owner": owner, "config": clean_config, "input": key_payload})
         with self.database.connect() as connection:
@@ -285,6 +294,21 @@ class JobScheduler:
         }
         result["provider"] = json.loads(row["config"]).get("provider", "injected")
         result["model"] = json.loads(row["config"]).get("model", "injected")
+        config = json.loads(row["config"])
+        result["route_revision"] = config.get("route_revision", 0)
+        result["routes"] = [
+            {
+                "role": role,
+                "role_revision": value["revision"],
+                "inherited": value["inherit"],
+                **(
+                    {key: config.get(key, "") for key in ("provider", "model", "base_url")}
+                    if value["inherit"]
+                    else value["connection"]
+                ),
+            }
+            for role, value in config.get("role_routes", {}).items()
+        ]
         result["result"] = json.loads(row["result"]) if row["result"] else None
         if self.describe:
             with self.database.connect() as connection:
@@ -338,7 +362,7 @@ class JobScheduler:
         self.previews.pop(identifier, None)
         return self.get(identifier)
 
-    def resume(self, identifier, config=None):
+    def resume(self, identifier, config=None, *, use_current=False):
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             require_study_access(connection)
@@ -354,17 +378,28 @@ class JobScheduler:
                 (row["dedup_key"], identifier),
             ).fetchone():
                 raise DomainError("An equivalent job is already active. Open it instead.", 409)
-            if config is not None:
+            if config is not None and use_current:
+                replacement = self.admit_config(config)
+                replacement["route_revision"] = (
+                    json.loads(row["config"]).get("route_revision", 0) + 1
+                )
+                key = digest(
+                    {
+                        "kind": row["kind"],
+                        "owner": row["owner_id"],
+                        "config": replacement,
+                        "input": {
+                            key: value
+                            for key, value in json.loads(row["payload"]).items()
+                            if key != "filename"
+                        },
+                    }
+                )
                 connection.execute(
-                    "UPDATE jobs SET config=? WHERE id=?",
+                    "UPDATE jobs SET config=?,dedup_key=? WHERE id=?",
                     (
-                        encode(
-                            {
-                                key: config[key]
-                                for key in ("provider", "model", "base_url")
-                                if key in config
-                            }
-                        ),
+                        encode(replacement),
+                        key,
                         identifier,
                     ),
                 )
@@ -428,6 +463,7 @@ class JobScheduler:
                 await asyncio.sleep(0.1)
 
         pause_token = pause.set(wait_for_study)
+        job_token = generation_job.set(identifier)
         token = progress.set(report)
         stream_token = stream.set(
             (lambda raw: self.previews.__setitem__(identifier, text_preview(raw)))
@@ -507,6 +543,7 @@ class JobScheduler:
             event("job.failed", job_id=identifier, error_type=type(error).__name__)
         finally:
             pause.reset(pause_token)
+            generation_job.reset(job_token)
             progress.reset(token)
             stream.reset(stream_token)
             self.previews.pop(identifier, None)

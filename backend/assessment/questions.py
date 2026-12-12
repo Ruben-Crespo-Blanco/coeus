@@ -288,6 +288,8 @@ class BankRecovery:
         self.database, self.provider, self.sources = database, provider, sources
         self.concept, self.count = concept, count
         self.key = f"lesson-bank:{concept['id']}"
+        self.author_identity = provider.identity_for("QuestionBank")
+        self.check_identity = provider.identity_for("AssessmentAudit")
         self.context = digest(
             {
                 "policy": 1,
@@ -295,9 +297,10 @@ class BankRecovery:
                 "teaching": teaching,
                 "sources": source_context(sources),
                 "count": count,
-                "provider": provider.provider_name,
-                "model": provider.model,
-                "endpoint": provider.endpoint,
+                "provider": self.author_identity["provider"],
+                "model": self.author_identity["model"],
+                "endpoint": self.author_identity["endpoint"],
+                "checker": self.check_identity,
                 "schema": QuestionBank.model_json_schema(),
             }
         )
@@ -320,11 +323,15 @@ class BankRecovery:
             # This is restricted to the same unpublished concept/provider/model.
             bank = c.execute(
                 "SELECT output FROM generations WHERE owner_id=? AND stage='QuestionBank' AND status='rejected' AND provider=? AND model=? AND output IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
-                (self.concept["id"], self.provider.provider_name, self.provider.model),
+                (
+                    self.concept["id"],
+                    self.author_identity["provider"],
+                    self.author_identity["model"],
+                ),
             ).fetchone()
             audit = c.execute(
                 "SELECT diagnostics FROM generations WHERE owner_id=? AND stage='AssessmentAudit' AND status='failed' AND provider=? AND model=? ORDER BY updated_at DESC LIMIT 1",
-                (self.concept["id"], self.provider.provider_name, self.provider.model),
+                (self.concept["id"], self.check_identity["provider"], self.check_identity["model"]),
             ).fetchone()
         if bank and audit:
             try:
@@ -439,6 +446,7 @@ class FreshBankRecovery(BankRecovery):
     def __init__(self, database, provider, concept, sources, prompt, validate_bank):
         super().__init__(database, provider, concept, prompt, sources, prompt["question_count"])
         self.key = f"fresh-bank:{prompt['test_preparation']}:{concept['id']}"
+        self.check_identity = provider.identity_for("FreshTestAudit")
         self.validate_bank = validate_bank
         self.feedback = {}
         self.rejected_prompts = []
@@ -480,8 +488,8 @@ class FreshBankRecovery(BankRecovery):
                             (
                                 refs[-1] if refs else "",
                                 self.concept["id"],
-                                self.provider.provider_name,
-                                self.provider.model,
+                                self.check_identity["provider"],
+                                self.check_identity["model"],
                             ),
                         ).fetchone()
                     if audit:

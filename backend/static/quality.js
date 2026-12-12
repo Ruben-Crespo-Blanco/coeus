@@ -7,7 +7,7 @@ window.CoeusQuality = (() => {
   function reportButton(kind, id, conceptId, attemptId = null) {
     const node = document.createElement("button");
     node.type = "button"; node.className = "quiet"; node.textContent = "Report an issue";
-    node.setAttribute("aria-label", `Report an issue with this ${kind === "message" ? "teacher reply" : kind === "lesson" ? "lesson passage" : "question"}`);
+    node.setAttribute("aria-label", `Report an issue with this ${kind === "connection" ? "concept connection" : kind === "message" ? "teacher reply" : kind === "lesson" ? "lesson passage" : "question"}`);
     node.addEventListener("click", () => {
       if (window.CoeusWorkspace.isExamMode() && kind !== "question") return;
       target = {target_kind: kind, target_id: String(id), concept_id: conceptId, attempt_id: attemptId};

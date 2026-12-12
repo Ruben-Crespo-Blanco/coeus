@@ -83,6 +83,13 @@ def register_http(app):
 
 
 def provider_config(request):
+    if request.app.state.provider_factory is request.app.state.default_provider_factory:
+        from backend.generation.providers import resolve_provider
+
+        value = resolve_provider(
+            request.app.state.database, request.app.state.credentials, request.headers
+        )
+        return {key: getattr(value, key) for key in ("provider", "model", "base_url")}
     provider = request.app.state.provider_factory(request.headers)
     value = getattr(provider, "config", None)
     return {
@@ -90,6 +97,39 @@ def provider_config(request):
         for key in ("provider", "model", "base_url")
         if value and hasattr(value, key)
     }
+
+
+def generation_factory(request):
+    """Capture routes without resolving credentials when saved content needs no model."""
+    from backend.generation.routing import snapshot
+
+    captured = snapshot(request.app.state.database, {})
+    selection = provider_selection(request)
+    selected_headers = {
+        "x-ai-provider": selection.provider,
+        "x-ai-model": selection.model,
+        "x-ai-base-url": selection.base_url,
+    }
+    if request.headers.get("x-ai-key"):
+        selected_headers["x-ai-key"] = request.headers["x-ai-key"]
+    config = None
+
+    def factory():
+        nonlocal config
+        if config is None:
+            if request.app.state.provider_factory is request.app.state.default_provider_factory:
+                from backend.generation.providers import resolve_provider
+
+                value = resolve_provider(
+                    request.app.state.database, request.app.state.credentials, selected_headers
+                )
+                base = {key: getattr(value, key) for key in ("provider", "model", "base_url")}
+            else:
+                base = provider_config(request)
+            config = {**base, **captured}
+        return request.app.state.routed_provider(config)
+
+    return factory
 
 
 def provider_selection(request):

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 import backend.learning.courses as learning_courses
 import backend.learning.progress as learning_progress
 import backend.policy as policy
-from backend.api.http import STATIC, provider_config
+from backend.api.http import STATIC, generation_factory, provider_config
 from backend.errors import DomainError
 from backend.policy import require_study_access
 from backend.schemas import ImportStart
@@ -81,7 +81,7 @@ async def upload_course(
     course_id = await learning_courses.create_course(
         database,
         settings,
-        lambda: request.app.state.provider_factory(request.headers),
+        generation_factory(request),
         data,
         filename,
         goal.strip(),

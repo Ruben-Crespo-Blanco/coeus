@@ -40,6 +40,119 @@ class ConnectionProbe(StrictModel):
     text: str
 
 
+class AggregateAllowance(StrictModel):
+    token_limit: int | None = Field(default=None, ge=1)
+    spend_limit: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
+
+
+def aggregate_preferences(connection):
+    row = connection.execute("SELECT data FROM usage_settings WHERE scope='all_roles'").fetchone()
+    return (
+        json.loads(row[0])
+        if row
+        else {**AggregateAllowance().model_dump(), "period_started_at": ""}
+    )
+
+
+def aggregate_totals(connection, prefs):
+    rows = connection.execute(
+        "SELECT * FROM usage_events WHERE created_at>=?", (prefs["period_started_at"],)
+    ).fetchall()
+    return {
+        "requests": len(rows),
+        "input_tokens": sum(r["input_tokens"] or 0 for r in rows),
+        "output_tokens": sum(r["output_tokens"] or 0 for r in rows),
+        "unknown_usage_requests": sum(
+            r["input_tokens"] is None or r["output_tokens"] is None for r in rows
+        ),
+        "estimated_cost": sum(r["cost"] for r in rows)
+        if all(r["cost"] is not None and r["currency"] == prefs["currency"] for r in rows)
+        else None,
+    }
+
+
+def aggregate_summary(database):
+    with database.connect() as connection:
+        require_study_access(connection)
+        prefs = aggregate_preferences(connection)
+        return {
+            "settings": prefs,
+            "period": aggregate_totals(connection, prefs),
+            "records": [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT provider,model,role,route_revision,role_revision,status,input_tokens,output_tokens,cost,currency,created_at FROM usage_events ORDER BY created_at DESC LIMIT 50"
+                )
+            ],
+            "notice": "Optional shared limits cover every connection and role, including checks. Cost estimates use each connection's prices; missing prices, unknown usage or mixed currencies block a capped request. In-flight requests can exceed local limits.",
+        }
+
+
+def save_aggregate(database, value, *, reset=False):
+    with database.connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        require_study_access(connection)
+        old = aggregate_preferences(connection)
+        if (
+            not reset
+            and value.currency != old["currency"]
+            and aggregate_totals(connection, old)["requests"]
+        ):
+            raise DomainError("Start a new shared accounting period to change currency.", 409)
+        data = {
+            **value.model_dump(),
+            "period_started_at": utc_now() if reset else old["period_started_at"],
+        }
+        connection.execute(
+            "INSERT INTO usage_settings VALUES ('all_roles',?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data",
+            (encode(data),),
+        )
+    return aggregate_summary(database)
+
+
+def enforce_aggregate(connection, prices=None):
+    prefs = aggregate_preferences(connection)
+    if prefs["token_limit"] is None and prefs["spend_limit"] is None:
+        return
+    used = aggregate_totals(connection, prefs)
+    if (
+        prefs["spend_limit"] is not None
+        and prices is not None
+        and (
+            prices["currency"] != prefs["currency"]
+            or prices["input_price"] is None
+            or prices["output_price"] is None
+        )
+    ):
+        raise DomainError(
+            "Shared spending limits require prices in the shared currency for this connection. Configure its prices before continuing.",
+            409,
+            recovery="usage",
+        )
+    if used["unknown_usage_requests"]:
+        raise DomainError(
+            "Shared usage is unknown or in flight. Review it before another capped request; no additional call was made.",
+            409,
+            recovery="usage",
+        )
+    if (
+        prefs["token_limit"] is not None
+        and used["input_tokens"] + used["output_tokens"] >= prefs["token_limit"]
+    ):
+        raise DomainError(
+            "The shared token limit across model roles was reached.", 409, recovery="usage"
+        )
+    if prefs["spend_limit"] is not None and (
+        used["estimated_cost"] is None or used["estimated_cost"] >= prefs["spend_limit"]
+    ):
+        raise DomainError(
+            "The shared spending limit was reached, or cost estimates/currencies are incomplete. Review shared usage before continuing.",
+            409,
+            recovery="usage",
+        )
+
+
 def scope_for(config):
     import hashlib
 
@@ -114,7 +227,7 @@ def summary(database, config, course_id=None):
         records = [
             dict(r)
             for r in connection.execute(
-                "SELECT id, operation, status, input_tokens, output_tokens, cost, currency, course_id, created_at FROM usage_events WHERE scope=? AND (? IS NULL OR course_id=?) ORDER BY created_at DESC LIMIT 50",
+                "SELECT id, operation, status, input_tokens, output_tokens, cost, currency, course_id, created_at,role,route_revision,role_revision,endpoint FROM usage_events WHERE scope=? AND (? IS NULL OR course_id=?) ORDER BY created_at DESC LIMIT 50",
                 (scope, course_id, course_id),
             )
         ]
@@ -134,13 +247,14 @@ def summary(database, config, course_id=None):
 
 
 class UsageMeter:
-    def __init__(self, database, owner, operation, generation=None):
+    def __init__(self, database, owner, operation, generation=None, *, route=None):
         self.database, self.owner, self.operation, self.generation = (
             database,
             owner,
             operation,
             generation,
         )
+        self.route = route or {}
 
     def begin(self, config):
 
@@ -148,6 +262,7 @@ class UsageMeter:
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             prefs = preferences(connection, scope)
+            enforce_aggregate(connection, prefs)
             used = totals(connection, scope, prefs["period_started_at"], currency=prefs["currency"])
             capped = prefs["token_limit"] is not None or prefs["spend_limit"] is not None
             if capped and used["unknown_usage_requests"]:
@@ -178,7 +293,7 @@ class UsageMeter:
                 (self.owner, self.owner),
             ).fetchone()
             connection.execute(
-                "INSERT INTO usage_events (id, scope, provider, model, owner_id, course_id, operation, generation_id, status, input_tokens, output_tokens, cost, currency, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', NULL, NULL, NULL, ?, ?)",
+                "INSERT INTO usage_events (id, scope, provider, model, owner_id, course_id, operation, generation_id, status, input_tokens, output_tokens, cost, currency, created_at,role,route_revision,role_revision,endpoint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', NULL, NULL, NULL, ?, ?,?,?,?,?)",
                 (
                     identifier,
                     scope,
@@ -190,6 +305,10 @@ class UsageMeter:
                     self.generation,
                     prefs["currency"],
                     utc_now(),
+                    self.route.get("role", ""),
+                    self.route.get("route_revision", 0),
+                    self.route.get("role_revision", 0),
+                    config.base_url,
                 ),
             )
         return identifier, prefs

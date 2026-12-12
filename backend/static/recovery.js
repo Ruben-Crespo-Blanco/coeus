@@ -47,7 +47,7 @@ window.CoeusRecovery = (() => {
   }
   async function flush() {
     clearTimeout(chatTimer); clearTimeout(positionTimer);
-    if (study()) await window.CoeusCourseNotebook.flush();
+    if (study()) {await window.CoeusCourseNotebook.flush();await window.CoeusPractice.flush();}
     if (study() && !$("tutor-form").hidden) {await saveChat(); await savePosition();}
     await saveTest();
   }
@@ -108,7 +108,7 @@ window.CoeusRecovery = (() => {
       if (dismissed.has(job.id)) continue;
       const box = app.element("div", undefined, "job-card");
       const label = ({retrying:"preparing automatically",blocked:"waiting for access",failed:"saved; preparation paused",interrupted:"saved; preparation paused"})[job.status] || job.status;
-      const title = `${({diagnostic:"Starting-point diagnostic",tutor: "Teacher reply", lesson: "Lesson", lesson_prefetch:"Preparing ahead", course: "Course", quality: "Checked alternatives", review: "Evidence review",visuals:"Visual explanations",evaluation:"Learning evaluation",exam:"Fresh test"})[job.kind]} · ${label}`;
+      const title = `${({practice_problem:"Practice problem",practice_feedback:"Practice feedback",practice_hint:"Practice help",hint:"Requested help",connections:"Concept connections",diagnostic:"Starting-point diagnostic",tutor: "Teacher reply", lesson: "Lesson", lesson_prefetch:"Preparing ahead", course: "Course", quality: "Checked alternatives", review: "Evidence review",visuals:"Visual explanations",evaluation:"Learning evaluation",exam:"Fresh test"})[job.kind]} · ${label}`;
       const controls = app.element("div", undefined, "job-controls");
       const body = app.element("div"); body.id = `job-details-${job.id}`;
       body.hidden = !expanded.has(job.id);
@@ -127,6 +127,8 @@ window.CoeusRecovery = (() => {
       controls.append(toggle, dismiss);
       box.append(app.element("strong", title), controls, body);
       body.append(app.element("p", learnerStage(job), "muted"));
+      if(job.routes?.length)body.append(app.element("p",`Admitted routes: ${job.routes.map(route=>`${route.role}: ${route.provider||"injected"} / ${route.model||"injected"}`).join("; ")}. Route revision ${job.route_revision||0}.`,"fine-print"));
+      body.append(window.CoeusModelRoles.taskInspector(job));
       if (job.error || ["retrying", "failed", "interrupted", "blocked"].includes(job.status)) {
         const next = job.status === "retrying" ? "Scheduled recovery continues unless you cancel. Try now is optional." : "Use the explicit resume action below when ready.";
         body.append(app.element("p", `${job.error || "Preparation has not finished."} Completed stages are saved. ${next}`, "warning"),app.element("p",`Diagnostic reference: ${job.id}`,"fine-print"),app.button("Copy diagnostic reference",async()=>{await navigator.clipboard.writeText(job.id);$("jobs-summary").textContent="Diagnostic reference copied.";},"quiet"));
@@ -154,6 +156,7 @@ window.CoeusRecovery = (() => {
           const value = await app.api(`/api/jobs/${job.id}/resume`, {method: "POST"});
           completed.delete(job.id); settled.delete(job.id); subscribe(value.id); await loadJobs();
         }));
+        body.append(app.button("Resume with current model settings",async()=>{await app.saveConnection();const value=await app.api(`/api/jobs/${job.id}/resume?use_current=true`,{method:"POST"});completed.delete(job.id);settled.delete(job.id);subscribe(value.id);await loadJobs();},"secondary"),app.element("p","Ordinary resume keeps saved routes. Resume with current model settings creates an explicit route revision; only compatible checked stages can be reused.","fine-print"));
       } else if (job.result?.course_id) {
         body.append(app.link("Open course", `/courses/${encodeURIComponent(job.result.course_id)}`));
       }
@@ -188,7 +191,7 @@ window.CoeusRecovery = (() => {
     if (["succeeded", "failed", "cancelled", "interrupted", "blocked"].includes(job.status)) {
       streams.get(job.id)?.close(); streams.delete(job.id);
       if (!completed.has(job.id)) {
-        if (job.kind === "tutor" && job.owner_id === app.state.concept && study()) {
+        if (["tutor","hint"].includes(job.kind) && job.owner_id === app.state.concept && study()) {
           await app.restoreConversation();
           $("tutor-live").hidden = true;
           $("tutor-live").textContent = "";

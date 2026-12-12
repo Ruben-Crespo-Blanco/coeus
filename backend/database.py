@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS courses (
@@ -131,6 +131,14 @@ CREATE TABLE IF NOT EXISTS usage_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_scope ON usage_events(scope, created_at);
+CREATE TABLE IF NOT EXISTS model_role_settings (
+    role TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_manifests (
+    id TEXT PRIMARY KEY, generation_id TEXT NOT NULL REFERENCES generations(id) ON DELETE CASCADE,
+    job_id TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS manifest_job ON request_manifests(job_id,created_at);
 CREATE TABLE IF NOT EXISTS imports (
     id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL
 );
@@ -186,6 +194,43 @@ CREATE TABLE IF NOT EXISTS concept_connections (
     verification TEXT NOT NULL, created_at TEXT NOT NULL,
     UNIQUE(left_id,right_id,kind), CHECK(left_id != right_id)
 );
+CREATE TABLE IF NOT EXISTS assistance_events (
+    id TEXT PRIMARY KEY,
+    concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
+    requested_level INTEGER NOT NULL CHECK(requested_level BETWEEN 0 AND 4),
+    delivered_level INTEGER CHECK(delivered_level BETWEEN 0 AND 4),
+    revealed INTEGER NOT NULL DEFAULT 0 CHECK(revealed IN (0,1)),
+    state TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    response_message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+    job_id TEXT, verification TEXT, created_at TEXT NOT NULL,
+    UNIQUE(message_id,client_id), UNIQUE(message_id,revision)
+);
+CREATE TABLE IF NOT EXISTS practice_sessions (
+    id TEXT PRIMARY KEY, concept_id TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+    revision INTEGER NOT NULL, draft TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    job_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(concept_id,client_id)
+);
+CREATE TABLE IF NOT EXISTS practice_problems (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE REFERENCES practice_sessions(id) ON DELETE CASCADE,
+    data TEXT NOT NULL, verification TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS practice_submissions (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES practice_sessions(id) ON DELETE CASCADE,
+    problem_id TEXT NOT NULL REFERENCES practice_problems(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    work TEXT NOT NULL, state TEXT NOT NULL, feedback TEXT, job_id TEXT, created_at TEXT NOT NULL,
+    UNIQUE(session_id,client_id), UNIQUE(session_id,revision)
+);
+CREATE TABLE IF NOT EXISTS practice_help (
+    id TEXT PRIMARY KEY, submission_id TEXT NOT NULL REFERENCES practice_submissions(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL, revision INTEGER NOT NULL, requested_level INTEGER NOT NULL CHECK(requested_level BETWEEN 0 AND 4),
+    state TEXT NOT NULL, response TEXT, verification TEXT, job_id TEXT, created_at TEXT NOT NULL,
+    UNIQUE(submission_id,client_id), UNIQUE(submission_id,revision)
+);
 """
 
 
@@ -237,6 +282,17 @@ class Database:
                     "ALTER TABLE usage_events ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'"
                 )
             attempt_columns = {row[1] for row in connection.execute("PRAGMA table_info(attempts)")}
+            usage_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(usage_events)")
+            }
+            for name, declaration in {
+                "role": "TEXT NOT NULL DEFAULT ''",
+                "route_revision": "INTEGER NOT NULL DEFAULT 0",
+                "role_revision": "INTEGER NOT NULL DEFAULT 0",
+                "endpoint": "TEXT NOT NULL DEFAULT ''",
+            }.items():
+                if name not in usage_columns:
+                    connection.execute(f"ALTER TABLE usage_events ADD COLUMN {name} {declaration}")
             if "cancelled_at" not in attempt_columns:
                 connection.execute("ALTER TABLE attempts ADD COLUMN cancelled_at TEXT")
             columns = {row[1] for row in connection.execute("PRAGMA table_info(concepts)")}

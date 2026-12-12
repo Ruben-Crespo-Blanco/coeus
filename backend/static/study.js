@@ -127,7 +127,7 @@ window.CoeusStudy = (() => {
     const total=data.period;
     $("usage-summary").textContent=`${data.provider} / ${data.model}: ${total.requests} requests; ${total.input_tokens} reported input tokens, ${total.output_tokens} output tokens; ${total.unknown_usage_requests} request(s) with unknown/in-flight usage. Estimated period cost: ${known(total.estimated_cost)} ${prefs.currency}.${data.course ? ` This course: ${data.course.requests} requests, estimated ${known(data.course.estimated_cost)} ${prefs.currency}.` : ""} ${data.notice}`;
     $("usage-records").replaceChildren();
-    for (const row of data.records) $("usage-records").append(app.element("p",`${row.operation} · ${row.status} · ${known(row.input_tokens)} input / ${known(row.output_tokens)} output · estimated ${known(row.cost)} ${row.currency || prefs.currency} · ${new Date(row.created_at).toLocaleString()}`));
+    for (const row of data.records) $("usage-records").append(app.element("p",`${row.operation} · ${row.role||"legacy"} · role revision ${row.role_revision||0}, route revision ${row.route_revision||0} · ${row.status} · ${known(row.input_tokens)} input / ${known(row.output_tokens)} output · estimated ${known(row.cost)} ${row.currency || prefs.currency} · ${new Date(row.created_at).toLocaleString()}`));
   }
   async function checkConnection() {
     await app.saveConnection();

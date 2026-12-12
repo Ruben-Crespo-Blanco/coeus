@@ -13,7 +13,7 @@ import backend.assessment.reviews as assessment_reviews
 import backend.learning.progress as learning_progress
 import backend.learning.workspace as learning_workspace
 import backend.policy as policy
-from backend.api.http import provider_config
+from backend.api.http import generation_factory, provider_config
 from backend.database import digest, encode
 from backend.errors import DomainError
 from backend.policy import require_study_access
@@ -52,7 +52,7 @@ async def exam(course_id: str, payload: ExamRequest, request: Request):
     return await assessment_preparation.start_test_synchronously(
         database,
         settings,
-        lambda: request.app.state.provider_factory(request.headers),
+        generation_factory(request),
         course_id,
         payload,
     )

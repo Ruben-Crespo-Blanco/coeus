@@ -111,8 +111,8 @@
   updatePanes();
   function setExamMode(active) {
     if (active === examMode) return;
-    if (active) {window.CoeusReading?.close();window.CoeusPassages?.clear();window.CoeusLayout?.restoreFocus();}
-    const blocked = ["activity-panel", "activity-button", "selection-tools", "passage-status", "assessment-toolbar", "library-sidebar", "course-panel", "study-tools", "study-grid", "source-panel", "history-panel", "generation-panel", "jobs-panel", "learning-dashboard", "review-panel", "notebook-panel", "reference-window", "course-notebook-window", "panes-empty", "workspace-layout-tools", "lesson-navigation", "empty"];
+    if (active) {window.CoeusModelRoles?.close();window.CoeusReading?.close();window.CoeusPassages?.clear();window.CoeusLayout?.restoreFocus();}
+    const blocked = ["practice-panel", "connections-panel", "connections-button", "activity-panel", "activity-button", "selection-tools", "passage-status", "assessment-toolbar", "library-sidebar", "course-panel", "study-tools", "study-grid", "source-panel", "history-panel", "generation-panel", "jobs-panel", "learning-dashboard", "review-panel", "notebook-panel", "reference-window", "course-notebook-window", "panes-empty", "workspace-layout-tools", "lesson-navigation", "empty"];
     if (active) {
       $("source-content").replaceChildren();
       $("lesson").querySelectorAll?.("iframe, img.source-page-image").forEach(frame=>frame.remove());

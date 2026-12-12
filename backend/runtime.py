@@ -15,6 +15,7 @@ def utc_now():
 
 
 request_id = ContextVar("request_id", default=None)
+generation_job = ContextVar("generation_job", default=None)
 
 
 logger = logging.getLogger("coeus")

@@ -17,10 +17,14 @@ requests.
 | Mastery, recall intervals, gaps or course navigation | `learning/progress.py` |
 | Tutor conversation and external lookup | `learning/tutor.py` |
 | Optional non-credit diagnostics and applied teaching focus | `learning/diagnostics.py` |
+| Explanatory links between accessible concepts | `learning/connections.py`; `api/connections.py` |
+| Explicit hints, help levels and reveal records | `learning/assistance.py`; `api/assistance.py` |
+| Open practice, advisory feedback and private drawings | `learning/practice.py`, `practice_help.py`, `practice_media.py`; `api/practice.py` |
 | Notes, notebook, drafts or reading positions | `learning/workspace.py` |
 | Visual aids; reports; held-out evaluation | `learning/visuals.py`; `assessment/reviews.py`; `assessment/evaluation.py` |
 | Structured responses, cache or diagnostics | `generation/engine.py`: `generate_structured`, `GenerationEngine` |
 | Service requests, credentials or usage limits | `generation/providers.py`; `generation/usage.py` |
+| Task model routes, admitted snapshots and context metadata | `generation/routing.py`, `generation/context.py`; `api/model_roles.py` |
 | Queue execution, cancellation or retry timing | `generation/jobs.py`: `JobScheduler`; registered feature handlers in `app.py` |
 | Evidence, citations, source PDFs or reference lookup | `materials.py` |
 | Database/schema, access rules, runtime or archives | `database.py`, `schemas.py`, `policy.py`, `runtime.py`, `archives.py` |

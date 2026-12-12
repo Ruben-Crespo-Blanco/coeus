@@ -18,6 +18,7 @@ window.CoeusSettings = (() => {
     $("connection-check-state").textContent=check?`Last checked: ${new Date(check.at).toLocaleString()} · ${check.success?"succeeded":"failed"}. This is a past result, not a current quota or quality guarantee.`:"Not checked on this device. Saving settings does not test the connection.";
   }
   function show(name) {
+    $("settings-aggregate").hidden=name!=="usage";
     for(const key of ["connection","appearance","usage","local"]) {
       $("settings-"+key).hidden=key!==name;
       $("settings-show-"+key).setAttribute("aria-pressed",String(key===name));

@@ -15,7 +15,7 @@ import backend.learning.visuals as learning_visuals
 import backend.learning.workspace as learning_workspace
 import backend.materials as materials
 import backend.policy as policy
-from backend.api.http import provider_config
+from backend.api.http import generation_factory, provider_config
 from backend.errors import DomainError
 from backend.policy import require_study_access
 from backend.runtime import utc_now
@@ -65,9 +65,15 @@ async def diagnostic_action(
         if job["status"] in {"queued", "running", "retrying"}:
             await request.app.state.jobs.cancel(row["job_id"])
     if action == "resume":
-        diagnostics.enqueue(
-            request.app.state.database, request.app.state.jobs, provider_config(request), row
-        )
+        with request.app.state.database.connect() as connection:
+            prior = connection.execute(
+                "SELECT config FROM jobs WHERE kind='diagnostic' AND json_extract(payload,'$.session_id')=? ORDER BY updated_at DESC LIMIT 1",
+                (identifier,),
+            ).fetchone()
+        config = json.loads(prior[0]) if prior else provider_config(request)
+        if prior:
+            config.setdefault("role_routes", {})
+        diagnostics.enqueue(request.app.state.database, request.app.state.jobs, config, row)
     return diagnostics.read(request.app.state.database, concept_id)
 
 
@@ -84,7 +90,7 @@ async def lesson(concept_id: str, request: Request):
     return await learning_lessons.open_lesson(
         database,
         settings,
-        lambda: request.app.state.provider_factory(request.headers),
+        generation_factory(request),
         request.app.state.research,
         concept_id,
     )
@@ -110,7 +116,7 @@ async def send_message(concept_id: str, message: TutorMessage, request: Request)
         raise DomainError("Enter a message for the tutor.")
     return await learning_tutor.reply(
         database,
-        lambda: request.app.state.provider_factory(request.headers),
+        generation_factory(request),
         concept_id,
         message.text,
         message.client_id,

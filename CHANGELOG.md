@@ -3,14 +3,66 @@
 Changes are grouped by manually validated implementation section. A completed
 implementation is not marked manually accepted until the user validates it.
 
-## Round 03 LP02 — concept connections backend foundation
+## Round 03 LP06 — model roles and safe request inspection
 
-In progress: 12 December 2026. Learner UI and feature-specific verification pending.
+Implemented: 13 December 2026. Isolated browser walkthrough passed; user validation pending.
+
+- Added five explicit inherit/override model roles, endpoint-bound credentials,
+  admitted route snapshots and ordinary resume that retains its original model.
+  Explicit current-settings resume creates a new route revision without fallback.
+- Added approximate source/history/context manifests, privacy-filtered inspection,
+  route provenance in usage and optional shared allowances across all models/checks.
+- Kept cached content credential-free. Fixed a cached-lesson restart regression,
+  explicit reroute UI wiring and source-page metadata mapping found during checks.
+- Verification: 207 full backend regressions, seven final targeted routing/privacy/
+  budget cases, 78 frontend checks and the documented synthetic browser walkthrough.
+  No paid calls or actual learner data were used; live compatibility/cost quality
+  remain unverified. Vision automation is not enabled by these text-route settings.
+
+## Round 03 LP04 — open practice milestone
+
+Implemented: 13 December 2026. Review/drawing browser walkthrough passed; user
+validation pending. Isolated execution remains pending; LP04 is not complete.
+
+- Added immutable cited text/proof/code/drawing problems with private committed
+  solutions, rubric-based advisory feedback, draft recovery and saved attempts.
+- Reused deliberate hint levels and explicit reveal. Practice never awards mastery
+  or changes objective scores, prerequisites or recall. Code review is labelled
+  Code not run; drawing review uses its required text description and sends no image.
+- Added keyboard/coordinate and pointer drawing, Undo/Clear, bounded normalized
+  PNG/JPEG storage, schema-10 archive validation and explicit restored-session resume.
+- Fixed a browser-discovered drawing race after Undo and added a causal regression.
+- Verification: nine practice cases, eight shared-assistance cases, 75 frontend
+  checks and the documented synthetic walkthrough. Execution/isolation checks follow
+  in Section C; live provider and assistive-technology quality remain unverified.
+
+## Round 03 LP03 — deliberate tutor assistance
+
+Implemented: 12 December 2026. Tutor browser walkthrough passed; user validation pending.
+
+- Added clarification, three explicit hint rungs and requested worked explanations
+  tied to saved reasoning attempts. Independent checking rejects incorrect levels
+  and unrequested reveals; help records never update objective test progress.
+- Preserved drafts, cited help history, reveal state and older-attempt links. Tutor
+  context receives separate assistance evidence without treating it as unaided work.
+- Added schema-9 persistence/archive validation, explicit continuation for imported
+  unfinished help and idempotent recovery before/after response publication.
+- Verification: 190 backend regressions plus two additional recovery cases, 72
+  frontend checks and the documented synthetic browser walkthrough. LP04's problem
+  integration follows separately; semantic hint quality still needs live validation.
+
+## Round 03 LP02 — explanatory concept connections
+
+Implemented: 12 December 2026. Isolated browser walkthrough passed; user validation pending.
 
 - Added cited concept-relation generation and independent checking, accessible
   endpoint validation, evidence revision checks and visibility APIs.
 - Added relation report integration and schema-8 archive/storage support.
-- This is partial implementation; the map UI and browser walkthrough remain.
+- Added a bounded, zoomable SVG map and equivalent keyboard-operable list, scope
+  filters, paged lessons/relations, saved selection, notebook quotes and dismiss/
+  restore. Cross-course model use requires explicit selection and a build action.
+- Verified with seven connection tests, 17 combined diagnostic/archive/connection
+  regressions, 70 frontend checks and the documented synthetic browser walkthrough.
 
 ## Round 03 LP01 — optional diagnostic probing
 
