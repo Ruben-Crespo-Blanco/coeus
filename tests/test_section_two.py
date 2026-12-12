@@ -5,10 +5,9 @@ import zipfile
 
 import pytest
 
-from backend.src.assessment import near_duplicate, validate_quality
-from backend.src.errors import ContentValidationError
-from backend.src.models import AssessmentAudit, QuestionBank
-from backend.src.quality_models import ContentCheck, ItemCheck, VariantAudit
+from backend.assessment.items import near_duplicate, validate_quality
+from backend.errors import ContentValidationError
+from backend.schemas import AssessmentAudit, ContentCheck, ItemCheck, QuestionBank, VariantAudit
 from tests.conftest import concept_ids, issue, submission
 from tests.test_section_one import wait_job
 
@@ -77,7 +76,11 @@ def quality(harness, course, monkeypatch):
                     else None,
                 }
             )
-        if output is QuestionBank and "previous_questions" in data:
+        if (
+            output is QuestionBank
+            and "previous_questions" in data
+            and not data.get("test_preparation")
+        ):
             # Use the normal fixture for bounded options, keys and valid citations.
             result = await original(system, prompt, output)
             prompts = [
@@ -152,7 +155,8 @@ def test_unseen_checked_versions_preserve_coverage_and_immutable_attempts(qualit
         saved = connection.execute(
             "SELECT questions FROM attempts WHERE id=?", (original["id"],)
         ).fetchone()[0]
-        assert all(q["item_version"] == 1 for q in json.loads(saved))
+        assert {q["id"] for q in json.loads(saved)} == {q["id"] for q in original["questions"]}
+        assert all(q["item_version"] > 1 for q in json.loads(saved))
     result = client.post(f"/api/exams/{alternate['id']}/submit", json=submission(alternate)).json()
     assert result["passed"]
     with app.state.database.connect() as connection:
@@ -227,8 +231,11 @@ def test_verified_defect_requires_replacement_and_never_regrades(quality, course
     ).json()
     provider.defect = True
     assert review(client, report)["status"] == "succeeded"
+    provider.fail = True
     unavailable = client.post(f"/api/courses/{course['id']}/exams", json={"scope_id": first})
-    assert unavailable.status_code == 409 and "replacement" in unavailable.text
+    assert unavailable.status_code == 502
+    assert client.get("/api/active-exam").json() is None
+    provider.fail = False
     with app.state.database.connect() as connection:
         assert (
             json.loads(
@@ -261,10 +268,11 @@ def test_verified_defect_requires_replacement_and_never_regrades(quality, course
     )
     client.post(f"/api/exams/{next_attempt['id']}/leave")
     review(client, second_report)
-    # Exhausting the original and its reserve cannot produce a smaller/empty pass.
-    assert (
-        client.post(f"/api/courses/{course['id']}/exams", json={"scope_id": first}).status_code
-        == 409
+    # A new checked bank replaces retired versions without reducing requirements.
+    replacement = issue(client, course["id"], first)
+    assert len(replacement["questions"]) == len(attempt["questions"])
+    assert {q["id"] for q in replacement["questions"]}.isdisjoint(
+        q["id"] for q in next_attempt["questions"]
     )
 
 
@@ -320,7 +328,7 @@ def test_repeated_report_links_same_version_across_shuffled_attempts(quality, co
     a = issue(client, course["id"], first)
     report = report_question(client, first, a)
     client.post(f"/api/exams/{a['id']}/leave")
-    b = issue(client, course["id"], first)
+    b = issue(client, course["id"], first, "bank_practice")
     same = next(q for q in b["questions"] if q["id"] == a["questions"][0]["id"])
     assert report_question(client, first, b, same)["id"] == report["id"]
 
@@ -403,7 +411,8 @@ def test_reporting_every_item_does_not_change_selection_or_unlocks(quality, cour
     for report in reports:
         assert review(client, report)["status"] == "succeeded"
     later = issue(client, course["id"], first)
-    assert {q["id"] for q in later["questions"]} == {q["id"] for q in attempt["questions"]}
+    assert {q["id"] for q in later["questions"]}.isdisjoint(q["id"] for q in attempt["questions"])
+    assert len(later["questions"]) == len(attempt["questions"])
     with app.state.database.connect() as connection:
         assert not connection.execute("SELECT 1 FROM concepts WHERE mastered=1").fetchone()
         assert not connection.execute(

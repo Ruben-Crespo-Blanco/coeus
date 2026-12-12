@@ -2,13 +2,6 @@
 
 const $ = id => document.getElementById(id);
 const state = {course: null, concept: null, attempt: null, busy: false, sources: new Map(), modelSuggestions: {}, activeProvider: null, savePromise: Promise.resolve(), pendingMessage: null, connectionDirty: false};
-const outlineExpansion = new Map();
-function outlineGroup(tag, id, defaultOpen, className) {
-  const node = element(tag, undefined, className);
-  node.open = outlineExpansion.has(id) ? outlineExpansion.get(id) : defaultOpen;
-  node.addEventListener("toggle", () => outlineExpansion.set(id, node.open));
-  return node;
-}
 const element = (tag, text, className) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -30,16 +23,22 @@ async function api(path, options = {}) {
   const response = await fetch(path, {...options, headers});
   if (response.status === 204) return null;
   const data = await response.json();
-  if (!response.ok) {const error = new Error((typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data)) + (data.request_id ? `\nRequest reference: ${data.request_id}` : ""));error.status=response.status;throw error;}
+  if (!response.ok) {
+    const updateNeeded = response.status === 404 && data.detail === "Not Found" && /\/(assessments|tests\/start|preload)$/.test(path);
+    const detail = updateNeeded ? "Restart Coeus and refresh this page to finish applying the update." : typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data);
+    const error = new Error(detail + (data.request_id ? `\nRequest reference: ${data.request_id}` : ""));
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
-async function run(action, message = "Working…") {
+async function run(action, message = "Working…", {blocking = true} = {}) {
   if (state.busy) return;
   state.busy = true;
   $("status").textContent = message;
   $("settings-status").hidden = true;
-  document.querySelector("main").inert = true;
+  document.querySelector("main").inert = blocking;
   try {
     await action();
     $("status").textContent = "";
@@ -54,10 +53,10 @@ async function run(action, message = "Working…") {
   }
 }
 
-function button(text, action, className = "secondary") {
+function button(text, action, className = "secondary", options) {
   const node = element("button", text, className);
   node.type = "button";
-  node.addEventListener("click", () => {state.actionOpener = node; run(action);});
+  node.addEventListener("click", () => {state.actionOpener = node; run(action, "Working…", options);});
   return node;
 }
 
@@ -83,8 +82,12 @@ function cited(parent, content) {
   parent.append(window.CoeusRender.render(naturalTutorText(content.text)));
   const links = element("div", undefined, "citations");
   for (const reference of content.citations || []) {
-    const link = button(`${reference.source_title || "Source"} · p. ${reference.page}`, () => showSource(reference), "citation");
+    const link = button(`${reference.source_kind === "external" ? "External reference: " : ""}${reference.source_title || "Source"} · p. ${reference.page}`, () => showSource(reference), "citation");
+    link.setAttribute("aria-label", `${reference.source_kind === "external" ? "External reference: " : ""}${reference.source_title || "Source"} · p. ${reference.page}`);
     link.title = reference.quote;
+    link.setAttribute("aria-description", reference.quote || "Open the source evidence");
+    const preview = element("span", reference.quote || "Open source evidence", "citation-preview");
+    link.append(preview);
     links.append(link);
   }
   parent.append(links);
@@ -109,17 +112,17 @@ function hidePanels() {
 
 async function listCourses() {
   const courses = await api("/api/courses");
-  $("courses").replaceChildren(...courses.map(course => {
-    const anchor = link(course.title, courseURL(course.id));
-    if (window.location.pathname.startsWith(courseURL(course.id))) {
-      anchor.setAttribute("aria-current", "page");
-      const current = element("div", undefined, "current-course");
-      current.append(anchor, $("outline"));
-      return current;
-    }
-    return anchor;
-  }));
-  if (!courses.length) $("courses").append(element("p", "No courses yet.", "muted"));
+  state.courses = courses;
+  window.CoeusNavigation.libraryView(courses);
+  $("welcome-open").hidden = !courses.length;
+  if (courses.length) {
+    $("welcome-title").textContent = "Your next discovery is waiting.";
+    $("welcome-description").textContent = "Open a saved course to keep learning, or bring another PDF.";
+    $("welcome-create").textContent = "Create another course";
+    $("welcome-open").textContent = `Open ${courses[0].title}`;
+    $("welcome-open").href = courseURL(courses[0].id);
+    $("welcome-open").dataset.courseId = courses[0].id;
+  }
   await updateMemory();
 }
 
@@ -130,11 +133,12 @@ async function chooseCourse(id) {
 
 async function loadCourse(id = state.course.id) {
   state.course = await api(`/api/courses/${id}`);
+  window.CoeusLayout.bindCourse(id);
   await window.CoeusCourseNotebook.courseChanged();
   const {plan, progress} = state.course;
   $("empty").hidden = true;
   $("course-panel").hidden = false;
-  if (!window.CoeusWorkspace.isExamMode()) {$("study-grid").hidden = false; $("study-tools").hidden = false;}
+  if (!window.CoeusWorkspace.isExamMode()) {$("study-grid").hidden = false; $("study-tools").hidden = false; $("workspace-layout-tools").hidden = false;}
   $("course-title").textContent = plan.title;
   $("course-summary").textContent = plan.summary;
   const lessonPage = window.location.pathname.includes("/lessons/");
@@ -148,45 +152,24 @@ async function loadCourse(id = state.course.id) {
   const values = Object.values(progress);
   const due = values.filter(item => item.next_review_at && new Date(item.next_review_at) <= new Date()).length;
   $("progress").textContent = `${values.filter(item => item.mastered).length} of ${values.length} lessons completed · ${due} ready for recall`;
-  $("plan").replaceChildren();
   const currentLesson = state.concept || decodeURIComponent(window.location.pathname.match(/\/lessons\/([^/]+)/)?.[1] || "");
-  for (const [chapterIndex, chapter] of plan.chapters.entries()) {
-    const containsCurrent = chapter.units.some(unit => unit.concepts.some(concept => concept.id === currentLesson));
-    const chapterBox = outlineGroup("details", chapter.id, containsCurrent || (!currentLesson && chapterIndex === 0), "chapter");
-    chapterBox.append(element("summary", chapter.title));
-    for (const [unitIndex, unit] of chapter.units.entries()) {
-      const unitBox = outlineGroup("details", unit.id, unit.concepts.some(concept => concept.id === currentLesson) || (!currentLesson && chapterIndex === 0 && unitIndex === 0), "unit");
-      unitBox.append(element("summary", unit.title));
-      for (const concept of unit.concepts) {
-        const status = progress[concept.id];
-        const row = element("div", undefined, "concept");
-        const open = status.unlocked ? link(concept.title, lessonURL(state.course.id, concept.id)) : element("span", concept.title, "locked-lesson");
-        open.title = concept.objective;
-        if (concept.id === currentLesson) open.setAttribute("aria-current", "step");
-        row.append(open, element("span", !status.unlocked ? "Locked" : status.needs_remediation ? "Practice needed" : status.mastered ? "Passed" : "Ready", "badge"));
-        unitBox.append(row);
-      }
-      const unitTest = button("Unit test", () => startExam("unit", unit.id));
-      unitTest.disabled = !unit.concepts.every(concept => progress[concept.id].mastered);
-      unitBox.append(unitTest);
-      chapterBox.append(unitBox);
-    }
-    const chapterTest = button("Chapter test", () => startExam("chapter", chapter.id));
-    chapterTest.disabled = !chapter.units.every(unit => unit.concepts.every(concept => progress[concept.id].mastered));
-    chapterBox.append(chapterTest);
-    $("plan").append(chapterBox);
-  }
+  window.CoeusNavigation.outline(state.course, currentLesson);
   $("course-exam").disabled = !values.every(item => item.mastered);
   if (!window.CoeusWorkspace.isExamMode()) await window.CoeusQuality.loadDashboard(state.course.id);
 }
 
-async function openLesson(conceptId) {
+async function openLesson(conceptId, {background = false} = {}) {
   state.concept = conceptId;
+  if (!background) state.lessonReady = false;
   const saved = await api(`/api/concepts/${conceptId}/lesson`);
-  if (saved.lesson) await displayLesson(saved.lesson);
+  if (window.CoeusWorkspace.isExamMode() || state.concept !== conceptId) return;
+  if (saved.lesson) await displayLesson(saved.lesson, {background});
   if (saved.needs_generation) {
     if (!saved.lesson) {
       hidePanels(); $("lesson-panel").hidden = false;
+      $("assessment-toolbar").hidden = false; $("test-button").disabled = true;
+      $("assessment-load").textContent = "";
+      $("test-preparation-status").textContent = "Your lesson is being prepared. The test will be prepared ahead as you study.";
       $("lesson-title").textContent = "Preparing your lesson";
       $("lesson").textContent = "Generation will continue if you leave this page. See Generation tasks for progress, cancellation, or resumption.";
     }
@@ -195,12 +178,19 @@ async function openLesson(conceptId) {
   }
 }
 
-async function displayLesson(lesson) {
-  hidePanels();
+async function displayLesson(lesson, {background = false} = {}) {
+  const readingScroll = $("reading-scroll").scrollTop;
+  const pageScroll = {left: window.scrollX, top: window.scrollY};
+  state.lessonReady = true;
+  // Checked background content must not dismiss feedback, history or the reader's place.
+  if (!background) hidePanels();
   $("lesson-panel").hidden = false;
   $("tutor-form").hidden = false;
+  $("assessment-toolbar").hidden = false;
+  $("test-button").disabled = false;
   $("lesson-title").textContent = lesson.title;
   $("assessment-load").textContent = `${lesson.assessment.question_count} questions for this lesson · ${lesson.assessment.word_count} words of teaching`;
+  window.CoeusPassages.clear("lesson");
   $("lesson").replaceChildren();
   warnings($("lesson"), lesson.warnings);
   if (lesson.needs_remediation) warnings($("lesson"), ["Your last test exposed gaps. Ask the tutor to work through your failed answers before retrying."]);
@@ -218,6 +208,7 @@ async function displayLesson(lesson) {
     cited(box, section);
     box.id=`passage-${index}`;
     const illustrations = element("div"); illustrations.id = `section-visuals-${index}`; box.append(illustrations);
+    box.append(window.CoeusPassages.controls(box, {kind:"lesson",text:section.text,citations:section.citations,href:`${lessonURL(state.course.id,state.concept)}#passage-${index}`}));
     box.append(window.CoeusLibrary.bookmark("lesson",index));
     box.append(window.CoeusQuality.reportButton("lesson", index, state.concept));
     $("lesson").append(box);
@@ -228,23 +219,38 @@ async function displayLesson(lesson) {
   window.CoeusLibrary.lessonTools($("lesson"));
   await window.CoeusLibrary.refreshVisuals();
   window.CoeusReference.setLesson(lesson);
-  $("conversation").replaceChildren();
   await restoreConversation(lesson);
   await loadCourse();
   const status = state.course.progress[state.concept];
   $("recall-button").disabled = !(status.mastered && status.next_review_at && new Date(status.next_review_at) <= new Date());
-  window.CoeusWorkspace.scrollTo("lesson-panel");
+  if (window.CoeusWorkspace.isExamMode()) return;
+  if (!background) window.CoeusWorkspace.scrollTo("lesson-panel");
+  else $("reading-scroll").scrollTop = readingScroll;
   await window.CoeusRecovery.lessonOpened();
   window.CoeusLibrary.beginTime();
-  if (state.busy) state.focusAfter = $("reading-scroll").scrollTop > 0 ? "reading-scroll" : "lesson-title";
+  await window.CoeusAssessments.lessonOpened();
+  if (background && Number.isFinite(pageScroll.top)) window.scrollTo({...pageScroll, behavior:"instant"});
+  if (!background && state.busy) state.focusAfter = $("reading-scroll").scrollTop > 0 ? "reading-scroll" : "lesson-title";
 }
 
 function addMessage(role, content) {
   const box = element("div", undefined, `bubble ${role}`);
   box.append(element("strong", role === "user" ? "You" : "Tutor"));
   if (typeof content === "string") box.append(window.CoeusRender.render(content));
-  else {cited(box, content); issues(box, content.issues);}
+  else {
+    if (content.research?.requested) {
+      box.append(element("p", content.research.status === "found"
+        ? "External reference lookup - supplementary evidence, not uploaded course content."
+        : "No usable external evidence was retrieved. Sources may be unavailable; this reply must rely on the available course evidence.", "external-reference-notice"));
+      for (const source of content.research.sources || []) {
+        const url = new URL(source.url);
+        if (url.protocol === "https:") {const item = element("a", source.title);item.href=url.href;item.target="_blank";item.rel="noopener noreferrer";box.append(item);}
+      }
+    }
+    cited(box, content); issues(box, content.issues);
+  }
   $("conversation").append(box);
+  return box;
 }
 
 function renderTutorProgress(progress) {
@@ -264,40 +270,61 @@ async function restoreConversation(lesson = null) {
   const saved = await api(`/api/concepts/${state.concept}/conversation`);
   const context = saved.context;
   $("lesson-context").replaceChildren(link(context.course, courseURL(context.course_id)), document.createTextNode(` / ${context.chapter} / ${context.unit}`));
-  $("conversation").replaceChildren();
-  if (!saved.messages.length && lesson && !lesson.remediation && lesson.socratic_question) addMessage("assistant", lesson.socratic_question);
-  for (const message of saved.messages) {
-    addMessage(message.role, message.content);
-    $("conversation").lastElementChild.id=`message-${message.id}`;
-    $("conversation").lastElementChild.append(window.CoeusLibrary.bookmark("message",message.id));
-    if (message.role === "assistant") $("conversation").lastElementChild.append(window.CoeusQuality.reportButton("message", message.id, state.concept));
-    if (message.role === "user" && ["failed", "pending"].includes(message.status)) {
-      const box = $("conversation").lastElementChild;
-      box.append(element("p", "Your message is saved. The tutor has not replied yet.", "muted"), button("Retry reply", async () => {
-        await window.CoeusRecovery.queueTutor({text: message.content, client_id: message.client_id || crypto.randomUUID(), mode: message.mode || "auto"}, true, false);
-      }));
-    }
-  }
+  window.CoeusConversation.render(saved.messages, lesson && !lesson.remediation ? lesson.socratic_question : null);
   renderTutorProgress(saved.tutor_state);
 }
 
 async function startExam(scope, scopeId, purpose = "practice") {
-  await window.CoeusRecovery.flush();
-  const attempt = await api(`/api/courses/${state.course.id}/exams`, {method: "POST", body: {scope, scope_id: scopeId, purpose}});
-  await renderExam(attempt);
+  if (state.connectionDirty || $("api-key").value.trim()) await saveConnection();
+  await window.CoeusAssessments.start(scope, scopeId, purpose);
+}
+
+async function openQuestionBank() {
+  const bank = await api(`/api/courses/${state.course.id}/question-bank`);
+  const panel = $("result-panel");
+  panel.replaceChildren(element("h2", "Practice question bank"), element("p", "Questions from your previous tests. Practice does not change mastery, unlocks, learning gaps, or recall intervals."));
+  if (!bank.count) panel.append(element("p", "No questions yet. Take a scored test to add its questions here."));
+  for (const concept of bank.concepts) {
+    const row = element("div", undefined, "question");
+    row.append(element("strong", concept.title), element("p", `${concept.count} previously seen questions`), button("Practice this lesson", () => startExam("concept", concept.concept_id, "bank_practice")));
+    panel.append(row);
+  }
+  panel.hidden = false;
+  window.CoeusWorkspace.openPane("content");
+  window.CoeusWorkspace.scrollTo("result-panel");
+}
+
+function assessmentLabel(scope, purpose) {
+  if (purpose === "bank_practice") return "Practice only";
+  if (purpose?.startsWith("evaluation_")) return "Learning evaluation";
+  if (purpose === "recall") return "Recall check";
+  return `${({concept:"Lesson",unit:"Unit",chapter:"Chapter",course:"Course"})[scope] || "Lesson"} mastery check`;
 }
 
 async function renderExam(attempt) {
+  const route = window.location.pathname.match(/^\/courses\/([^/]+)(?:\/lessons\/([^/]+))?/);
+  let target = null;
+  if (attempt.scope === "concept") target = attempt.scope_id;
+  else if (state.concept && state.course?.id === attempt.course_id) target = state.concept;
+  else if (route && decodeURIComponent(route[1]) === attempt.course_id) target = decodeURIComponent(route[2] || "");
+  if (state.concept !== target) $("lesson-panel").hidden = true;
+  state.concept = target;
+  const canonical = target ? lessonURL(attempt.course_id, target) : courseURL(attempt.course_id);
+  if (window.location.pathname !== canonical) window.history.replaceState(null, "", canonical);
+  $("exam-context").textContent = [attempt.context?.course, ...(attempt.context?.path || []), assessmentLabel(attempt.scope, attempt.purpose)].filter(Boolean).join(" / ");
   state.attempt = attempt;
+  window.CoeusTestInterface.begin();
   window.CoeusWorkspace.setExamMode(true);
   $("exam-panel").hidden = false;
   $("result-panel").hidden = true;
   $("exam-instructions").textContent = `${attempt.instructions} Pass threshold: ${Math.round(attempt.threshold * 100)}% per concept.`;
+  if(attempt.bank_practice)$("exam-instructions").textContent="Practice only: previously seen questions. Your mastery and review intervals will not change. "+$("exam-instructions").textContent;
   if(attempt.evaluation)$("exam-instructions").textContent="Evaluation observation only; this does not change mastery or unlocks. "+$("exam-instructions").textContent;
   if (attempt.scope === "concept") $("exam-instructions").textContent += ` ${Math.ceil(attempt.questions.length * attempt.threshold)} of ${attempt.questions.length} questions must be correct.`;
   $("questions").replaceChildren();
   for (const [index, question] of attempt.questions.entries()) {
     const box = element("fieldset", undefined, "question");
+    box.id = `test-question-${question.id}`; box.tabIndex = -1;
     box.append(element("legend", `Question ${index + 1}`), window.CoeusRender.render(question.prompt));
     for (const option of question.options) {
       const label = element("label");
@@ -314,7 +341,7 @@ async function renderExam(attempt) {
     reasoning.maxLength = 6000;
     reasoning.name = `reasoning:${question.id}`;
     label.append(reasoning);
-    box.append(label);
+    box.append(label, window.CoeusTestInterface.flagButton(question.id));
     box.append(window.CoeusQuality.reportButton("question", question.id, question.concept_id, attempt.id));
     $("questions").append(box);
   }
@@ -325,10 +352,10 @@ async function renderExam(attempt) {
 }
 
 function renderResult(result, parent) {
-  parent.replaceChildren(element("h2", `${result.passed ? "Passed" : "Practice needed"} · ${Math.round(result.score * 100)}%`));
+  parent.replaceChildren(element("h2", `${result.bank_practice ? "Practice complete" : result.passed ? "Passed" : "Practice needed"} · ${Math.round(result.score * 100)}%`));
   parent.firstElementChild.id = "result-title";
   parent.firstElementChild.tabIndex = -1;
-  parent.append(element("p",result.evaluation?"Evaluation observation only. Mastery, unlocks, remediation and review intervals were not changed.":result.passed ? "Your progress and recall intervals have been updated." : "Work through the feedback with your tutor. Each concept must meet the pass threshold."));
+  parent.append(element("p",result.bank_practice?"Practice complete. Mastery, unlocks, learning gaps and recall intervals were not changed.":result.evaluation?"Evaluation observation only. Mastery, unlocks, remediation and review intervals were not changed.":result.passed ? "Your progress and recall intervals have been updated." : "Work through the feedback with your tutor. Each concept must meet the pass threshold."));
   for (const item of result.feedback) {
     const box = element("details", undefined, "question");
     box.open = !item.correct;
@@ -349,7 +376,8 @@ function renderResult(result, parent) {
   }
 }
 
-async function showSource(reference) {
+async function showSource(reference, {record = true} = {}) {
+  window.CoeusReading?.close();
   state.sourceOpener = state.actionOpener || document.activeElement;
   let source = state.sources.get(reference.source_id);
   if (!source) {
@@ -373,6 +401,7 @@ async function showSource(reference) {
   warnings($("source-content"), source.warning ? [source.warning] : []);
   state.focusAfter = "source-title";
   await window.CoeusStudy.showEvidence(reference);
+  window.CoeusReference.visited(reference, source, record);
   window.CoeusWorkspace.scrollTo("source-panel");
 }
 
@@ -426,6 +455,21 @@ $("generation-button").addEventListener("click", () => run(async () => {
   window.CoeusWorkspace.scrollTo("generation-panel");
 }));
 
+function connectionReadiness() {
+  const model = $("model").value === "__custom__" ? $("custom-model").value.trim() : $("model").value;
+  if (!model) return "Choose a model in Settings before building your course.";
+  if ($("provider").value === "compatible" && !$("base-url").value.trim()) return "Add your model server's address in Settings.";
+  if ($("provider").value !== "compatible" && !state.keyConfigured && !$("api-key").value.trim()) return "Add an API key in Settings before building your course.";
+  return null;
+}
+function updateImportConnection() {
+  const problem = connectionReadiness();
+  $("import-connection-status").textContent = problem || "Model connection configured. Building checks the connection before generation.";
+  $("configure-import").textContent = problem ? "Configure model" : "Change model connection";
+  if (!problem && $("import-error").dataset.kind === "setup") $("import-error").hidden = true;
+}
+for (const id of ["api-key", "model", "custom-model", "base-url"]) $(id).addEventListener("input", updateImportConnection);
+
 async function restoreConnection(provider) {
   const saved = await api(`/api/providers/${provider}/settings`);
   if ($("provider").value !== provider) return;
@@ -443,6 +487,9 @@ async function restoreConnection(provider) {
   $("key-status").textContent = saved.key_saved ? "API key saved in the system credential store." : saved.key_configured ? "API key configured through the environment." : "No API key saved for this provider.";
   $("remove-key").disabled = !saved.key_saved;
   state.connectionDirty = false;
+  state.keyConfigured = saved.key_configured;
+  updateImportConnection();
+  window.CoeusSettings?.update();
 }
 
 function saveConnection(provider = state.activeProvider || $("provider").value) {
@@ -459,6 +506,9 @@ function saveConnection(provider = state.activeProvider || $("provider").value) 
       $("key-status").textContent = saved.key_saved ? "API key saved in the system credential store." : saved.key_configured ? "API key configured through the environment." : "Connection settings saved. No API key saved.";
       $("remove-key").disabled = !saved.key_saved;
       state.connectionDirty = false;
+      state.keyConfigured = saved.key_configured;
+      updateImportConnection();
+      window.CoeusSettings?.update();
     }
   });
   state.savePromise = save;
@@ -480,6 +530,7 @@ $("provider").addEventListener("change", () => run(async () => {
   const next = $("provider").value;
   if (state.activeProvider && (state.connectionDirty || $("api-key").value.trim())) await saveConnection(state.activeProvider);
   $("api-key").value = "";
+  state.keyConfigured = false;
   await restoreConnection(next);
   await saveConnection(next);
 }));
@@ -489,13 +540,17 @@ $("upload-form").addEventListener("submit", event => {
     await window.CoeusLibrary.startImport();
   }, "Saving your course generation request…");
 });
+$("tutor-web-search").addEventListener("change", () => {$("tutor-web-query-label").hidden = !$("tutor-web-search").checked; $("tutor-web-query").required = $("tutor-web-search").checked;});
 $("tutor-form").addEventListener("submit", event => {
   event.preventDefault();
   run(async () => {
     const text = $("message").value;
     await saveConnection();
     const mode = $("teaching-mode").value;
-    if (!state.pendingMessage || state.pendingMessage.text !== text || state.pendingMessage.mode !== mode) state.pendingMessage = {text, client_id: crypto.randomUUID(), mode};
+    const web_search = $("tutor-web-search").checked && !$("tutor-web-search").disabled;
+    const search_query = web_search ? $("tutor-web-query").value.trim() : "";
+    if (web_search && !search_query) throw new Error("Enter a short public search query first.");
+    if (!state.pendingMessage || state.pendingMessage.text !== text || state.pendingMessage.mode !== mode || !!state.pendingMessage.web_search !== web_search || (state.pendingMessage.search_query || "") !== search_query) state.pendingMessage = {text, client_id: crypto.randomUUID(), mode, ...(web_search ? {web_search,search_query} : {})};
     await window.CoeusRecovery.queueTutor(state.pendingMessage, true);
   }, "Saving your message…");
 });
@@ -504,40 +559,45 @@ function draftAnswers() {
   const form = new FormData($("exam-form"));
   return state.attempt.questions.map(question => ({question_id: question.id, selected_option_ids: form.getAll(question.id), reasoning: form.get(`reasoning:${question.id}`) || ""}));
 }
-$("exam-form").addEventListener("submit", event => {
-  event.preventDefault();
-  run(async () => {
+async function submitTest() {
     const answers = draftAnswers();
     if (answers.some(answer => !answer.selected_option_ids.length)) throw new Error("Choose at least one option for every question.");
     await window.CoeusRecovery.saveTest();
     const result = await api(`/api/exams/${state.attempt.id}/submit`, {method: "POST", body: {answers}});
     window.CoeusWorkspace.setExamMode(false);
+    const historyWasOpen = !$("history-panel").hidden;
     state.attempt = null;
     $("exam-panel").hidden = true;
     $("result-panel").hidden = false;
     renderResult(result, $("result-panel"));
-      if (result.passed || result.evaluation) $("result-panel").append(button(result.evaluation?"Return to studying":"Continue learning", continueLearning, ""));
     await loadCourse();
     if (state.concept) {
-      if ($("lesson-panel").hidden) await openLesson(state.concept);
-      else await restoreConversation();
+      await openLesson(state.concept, {background: true});
         await window.CoeusLibrary.refreshVisuals();
         await window.CoeusReference.restore();
         if(result.evaluation)await window.CoeusLibrary.refreshEvaluations();
     }
-      state.focusAfter = "result-title";
+    if (historyWasOpen) {await loadHistory(); $("history-panel").hidden = false;}
+    if (result.passed || result.evaluation) $("result-panel").append(button(result.evaluation ? "Return to studying" : state.nextActivity?.type === "complete" ? "Revisit lessons" : "Continue learning", continueLearning, ""));
+    state.focusAfter = "result-title";
     $("result-panel").hidden = false;
     window.CoeusWorkspace.scrollTo("result-panel");
-  });
-});
+}
+$("exam-form").addEventListener("submit", event => {event.preventDefault(); window.CoeusTestInterface.review();});
 async function continueLearning() {
   await window.CoeusRecovery.flush();
   const next = await api(`/api/courses/${state.course.id}/next`);
   if (next.type === "complete") {
-    alert(next.message);
+    $("course-completion").hidden = false;
+    $("course-completion").textContent = `${next.message}${next.next_review_at ? ` Next recall: ${new Date(next.next_review_at).toLocaleString()}.` : ""}`;
+    $("outline").open = true;
+    window.CoeusWorkspace.scrollTo("outline");
+    state.focusAfter = "outline-query";
     return;
   }
   if (state.connectionDirty || $("api-key").value.trim()) await saveConnection();
+  // Continue is an explicit request to resume the lesson, even from a notes-only layout.
+  window.CoeusWorkspace.openPane("content");
   window.location.assign(lessonURL(state.course.id, next.concept_id) + (next.type === "recall" ? "?activity=recall" : ""));
 }
 $("next-button").addEventListener("click", () => run(continueLearning));
@@ -554,20 +614,25 @@ $("leave-exam").addEventListener("click", () => run(async () => {
 }));
 $("test-button").addEventListener("click", () => run(() => startExam("concept", state.concept)));
 $("recall-button").addEventListener("click", () => run(() => startExam("concept", state.concept, "recall")));
+$("question-bank-button").addEventListener("click", () => run(openQuestionBank));
 $("course-exam").addEventListener("click", () => run(() => startExam("course", state.course.id)));
-$("history-button").addEventListener("click", () => run(async () => {
+async function loadHistory() {
   const history = await api(`/api/courses/${state.course.id}/history`);
-  $("history-panel").hidden = false;
   $("history").replaceChildren();
   if (!history.length) $("history").append(element("p", "No tests submitted yet."));
   for (const item of history) {
     const box = element("details");
-    box.append(element("summary", `${new Date(item.result.submitted_at).toLocaleString()} · ${item.scope} / ${item.purpose} · ${Math.round(item.result.score * 100)}%`));
+    const context = item.context ? [item.context.course, ...item.context.path].join(" / ") : state.course.plan.title;
+    box.append(element("summary", `${new Date(item.result.submitted_at).toLocaleString()} · ${context} · ${assessmentLabel(item.scope, item.purpose)} · ${Math.round(item.result.score * 100)}%`));
     const result = element("div");
     renderResult(item.result, result);
     box.append(result);
     $("history").append(box);
   }
+}
+$("history-button").addEventListener("click", () => run(async () => {
+  await loadHistory();
+  $("history-panel").hidden = false;
   window.CoeusWorkspace.scrollTo("history-panel");
 }));
 $("delete-course").addEventListener("click", () => run(async () => {
@@ -585,14 +650,24 @@ $("delete-course").addEventListener("click", () => run(async () => {
 }));
 $("close-source").addEventListener("click", () => {$("source-panel").hidden = true; $("reference-window").open = false; state.sourceOpener?.focus();});
 
-window.CoeusRecovery.init({api, state, element, button, link, listCourses, openLesson, restoreConversation, answers: draftAnswers});
+window.CoeusPassages.init({api,state,element,button,run});
+window.CoeusConversation.init({state,element,button,addMessage});
+window.CoeusAssessments.init({api,state,element,button,run,renderExam});
+window.CoeusRecovery.init({api, state, element, button, link, renderExam, listCourses, openLesson, restoreConversation, answers: draftAnswers});
 window.CoeusQuality.init({api, state, element, button, cited, run, saveConnection});
 window.CoeusStudy.init({api, state, element, button, link, cited, run, saveConnection});
-window.CoeusLibrary.init({api,state,element,button,link,cited,run,saveConnection,renderExam,showSource});
+window.CoeusActivity.init({state,element,button});
+window.CoeusTestInterface.init({state,element,button,answers:draftAnswers,run,submit:submitTest});
+window.CoeusSettings.init({state});
+window.CoeusReading.init();
+window.CoeusLibrary.init({api,state,element,button,link,cited,run,saveConnection,renderExam,showSource,connectionReadiness});
 window.CoeusReference.init({api,state,element,button,run,showSource});
 window.CoeusCourseNotebook.init({api,state,run});
+window.CoeusLayout.init();
+window.CoeusNavigation.init({state,element,button,link,startExam});
 run(async () => {
   const config = await api("/api/config");
+  $("tutor-web-search").disabled = config.external_research === false;
   await window.CoeusLibrary.resumeTime();
   $("provider").value = config.provider;
   state.modelSuggestions = config.model_suggestions || {};
@@ -604,6 +679,7 @@ run(async () => {
   }
   $("base-label").hidden = config.provider !== "compatible";
   try {await restoreConnection(config.provider);} catch (error) {$("key-status").textContent = error.message; state.activeProvider = config.provider;}
+  updateImportConnection();
   await listCourses();
   const active = await api("/api/active-exam");
   if (active) {

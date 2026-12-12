@@ -5,9 +5,10 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.src.database import Database
-from backend.src.learning import submit_exam
-from backend.src.models import ExamSubmission
+from backend.assessment.attempts import submit_exam
+from backend.database import Database
+from backend.errors import DomainError
+from backend.schemas import ExamSubmission
 from tests.conftest import concept_ids, issue, submission
 
 
@@ -97,7 +98,12 @@ def test_complete_learning_loop_and_persistence(harness, course):
         json=submission(cumulative.json(), correct=10),
     )
     assert result.json()["passed"]
-    assert client.get(f"/api/courses/{course['id']}/next").json()["type"] == "complete"
+    next_step = client.get(f"/api/courses/{course['id']}/next").json()
+    assert next_step["type"] == "complete"
+    assert datetime.fromisoformat(next_step["next_review_at"]) > datetime.now(timezone.utc)
+    queue = client.get(f"/api/courses/{course['id']}/review-queue").json()
+    assert queue["next_review_at"] == next_step["next_review_at"]
+    assert queue["total"] == 0
     assert len(client.get(f"/api/courses/{course['id']}/history").json()) == 4
 
     # Cached lessons and history survive a process restart and need no AI credentials.
@@ -210,7 +216,6 @@ def test_concurrent_submission_changes_progress_once(harness, course):
     payload = ExamSubmission.model_validate(submission(attempt))
 
     def submit():
-        from backend.src.errors import DomainError
 
         try:
             submit_exam(

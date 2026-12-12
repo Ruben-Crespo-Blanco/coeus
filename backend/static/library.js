@@ -6,6 +6,8 @@ window.CoeusLibrary = (() => {
     preview, visualBox, visualContent, evalBox, evalContent, timing = false,
     lastActivity = Date.now(),
     lastSample = Date.now();
+  let pendingImport;
+  try {pendingImport = localStorage.getItem("coeus.importJob");} catch { /* The current session still tracks its import. */ }
   const sessions = new Map();
   const el = (tag, text, cls) => app.element(tag, text, cls);
 
@@ -62,18 +64,56 @@ window.CoeusLibrary = (() => {
       `${data.pages} pages · ${data.characters} extracted characters · ${(data.bytes/1024/1024).toFixed(2)} MB. ${data.errors.join(" ")} ${data.valid?"Ready to generate.":"Remove invalid/duplicate files and preview again."} ${data.notice}`;
   }
   async function startImport() {
-    if (!preview) throw new Error("Preview the selected PDFs and resolve any errors first.");
-    await window.CoeusStudy.checkConnection();
-    await app.api(`/api/imports/${preview}/start`, {
-      method: "POST",
-      body: {
-        goal: $("goal").value,
-        retain_pdf: $("retain-pdf").checked,
-        source_policy: $("source-policy").value
-      }
+    $("import-error").hidden = true;
+    try {
+      if (!preview) throw new Error("Preview the selected PDFs and resolve any errors first.");
+      const setup = app.connectionReadiness();
+      $("import-error").dataset.kind = setup ? "setup" : "request";
+      if (setup) {app.state.focusAfter = "configure-import"; throw new Error(setup);}
+      await window.CoeusStudy.checkConnection();
+      const job = await app.api(`/api/imports/${preview}/start`, {
+        method: "POST",
+        body: {goal: $("goal").value, retain_pdf: $("retain-pdf").checked, source_policy: $("source-policy").value}
+      });
+      pendingImport = job.id;
+      try {localStorage.setItem("coeus.importJob", job.id);} catch { /* Session progress remains visible. */ }
+      $("import-ready").hidden = true;
+      $("import-status").textContent = "Preparing your course. You can leave this page; your work is saved.";
+      /* Generation tasks stay minimized; course completion has its own handoff. */
+      await window.CoeusRecovery.loadJobs();
+      if (job.status === "succeeded") courseReady(job.id, job.result?.course_id);
+    } catch (error) {
+      $("import-error").textContent = error.message;
+      $("import-error").hidden = false;
+      throw error;
+    }
+  }
+  function courseReady(jobId, courseId) {
+    if (!courseId || pendingImport !== jobId) return;
+    const title = app.state.courses?.find(course => course.id === courseId)?.title || "Your course";
+    $("import-status").textContent = "Course ready.";
+    $("import-ready").hidden = false;
+    $("import-ready-status").textContent = `${title} is ready. Start your first lesson whenever you like.`;
+    $("import-ready-link").href = `/courses/${encodeURIComponent(courseId)}`;
+    $("import-ready-link").dataset.courseId = courseId;
+    // The first-course welcome area also leads straight into the new material.
+    if (!app.state.course) {
+      $("welcome-open").hidden = false;
+      $("welcome-open").textContent = `Start learning ${title}`;
+      $("welcome-open").href = `/courses/${encodeURIComponent(courseId)}`;
+      $("welcome-open").dataset.courseId = courseId;
+    }
+  }
+  function startReadyCourse(event) {
+    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const id = event.currentTarget?.dataset.courseId || event.target.dataset.courseId;
+    if (!id) return;
+    event.preventDefault();
+    app.run(async () => {
+      await window.CoeusRecovery.flush();
+      const next = await app.api(`/api/courses/${id}/next`);
+      window.location.assign(`/courses/${encodeURIComponent(id)}${next.concept_id ? `/lessons/${encodeURIComponent(next.concept_id)}${next.type === "recall" ? "?activity=recall" : ""}` : ""}`);
     });
-    /* Generation stays in the background until the learner opens its panel. */
-    await window.CoeusRecovery.loadJobs();
   }
   async function notes(target = $("notebook-entries")) {
     const rows = await app.api(
@@ -83,7 +123,7 @@ window.CoeusLibrary = (() => {
       const card = el("details", undefined, "evidence-card");
       card.append(el("summary",
         `Personal ${row.kind} - ${row.concept_title || "Lesson"} - ${new Date(row.updated_at).toLocaleString()}`
-        ));
+      ));
       if (row.quote) card.append(el("blockquote", row.quote));
       const label = el("label", "Your note"),
         body = el("textarea");
@@ -156,47 +196,115 @@ window.CoeusLibrary = (() => {
     return n;
   }
 
+  function numberLabel(value) {
+    if (value !== 0 && (Math.abs(value) < .001 || Math.abs(value) >= 10000)) return value.toExponential(
+    2);
+    return value.toLocaleString(undefined, {
+      maximumSignificantDigits: 4
+    });
+  }
+
   function plot(points, spec) {
+    const wrapper = el("div", undefined, "visual-plot");
     const svg = svgNode("svg", {
-      viewBox: "0 0 640 300",
+      viewBox: "0 0 780 390",
       role: "img",
       "aria-label": spec.alternative
     });
-    svg.append(svgNode("title", {}, spec.title));
     const xs = points.map(p => p.x),
-      ys = points.map(p => p.y),
-      xmin = Math.min(...xs),
-      xspan = Math.max(...xs) - xmin || 1,
+      ys = points.map(p => p.y);
+    const xmin = Math.min(...xs),
+      xmax = Math.max(...xs),
       ymin = Math.min(0, ...ys),
-      yspan = Math.max(...ys) - ymin || 1;
+      ymax = Math.max(...ys);
+    const xrange = xmax - xmin || 1,
+      yrange = ymax - ymin || 1;
     svg.append(svgNode("path", {
-      d: "M55 20V250H620",
+      d: "M100 35V305H740",
       class: "plot-axis",
       fill: "none"
     }));
+    for (let i = 0; i <= 5; i++) {
+      const x = 100 + i * 128,
+        y = 305 - i * 54;
+      svg.append(svgNode("line", {
+          x1: 100,
+          y1: y,
+          x2: 740,
+          y2: y,
+          class: "plot-grid"
+        }),
+        svgNode("text", {
+          x,
+          y: 332,
+          "text-anchor": "middle"
+        }, numberLabel(xmin + xrange * i / 5)),
+        svgNode("text", {
+          x: 88,
+          y: y + 5,
+          "text-anchor": "end"
+        }, numberLabel(ymin + yrange * i / 5)));
+    }
     const positions = points.map(p => ({
-      x: 55 + (p.x - xmin) / xspan * 550,
-      y: 250 - (p.y - ymin) / yspan * 220
+      x: 100 + (p.x - xmin) / xrange * 640,
+      y: 305 - (p.y - ymin) / yrange * 270
     }));
     svg.append(svgNode("path", {
       d: positions.map((p, i) => `${i?"L":"M"}${p.x},${p.y}`).join(" "),
       class: "plot-line",
       fill: "none"
     }));
-    for (const p of positions) svg.append(svgNode("circle", {
-      cx: p.x,
-      cy: p.y,
-      r: 4,
-      class: "plot-point"
-    }));
+    for (const [i, p] of positions.entries()) {
+      const description =
+        `${points[i].label?points[i].label+": ":""}${spec.x_label} ${numberLabel(points[i].x)}, ${spec.y_label} ${numberLabel(points[i].y)}`;
+      const point = svgNode("circle", {
+        cx: p.x,
+        cy: p.y,
+        r: 5,
+        class: "plot-point",
+        tabindex: 0,
+        "aria-label": description
+      });
+      point.append(svgNode("title", {}, description));
+      svg.append(point);
+    }
     svg.append(svgNode("text", {
-      x: 55,
-      y: 285
-    }, spec.x_label), svgNode("text", {
-      x: 5,
-      y: 15
-    }, spec.y_label));
-    return svg;
+      x: 420,
+      y: 375,
+      "text-anchor": "middle"
+    }, "X"), svgNode("text", {
+      x: 100,
+      y: 22
+    }, "Y"));
+    wrapper.append(el("p", `Y: ${spec.y_label}`, "visual-axis-label"), svg, el("p", `X: ${spec.x_label}`,
+      "visual-axis-label"));
+    return wrapper;
+  }
+
+  function relationshipMap(spec) {
+    const map = el("div", undefined, "relationship-map"),
+      nodes = new Map(spec.nodes.map(n => [n.id, n]));
+    const connected = new Set();
+    for (const node of spec.nodes) {
+      const outgoing = spec.edges.filter(e => e.source === node.id);
+      if (!outgoing.length) continue;
+      connected.add(node.id);
+      const group = el("section", undefined, "relationship-group");
+      group.append(el("h4", node.label));
+      const links = el("ul");
+      for (const edge of outgoing) {
+        connected.add(edge.target);
+        const row = el("li");
+        row.append(el("span", edge.label || "Connected to", "relationship-label"), el("span", "\u2192",
+          "relationship-arrow"), el("strong", nodes.get(edge.target)?.label || edge.target));
+        links.append(row);
+      }
+      group.append(links);
+      map.append(group);
+    }
+    for (const node of spec.nodes)
+      if (!connected.has(node.id)) map.append(el("p", node.label, "standalone-concept"));
+    return map;
   }
 
   function compute(tree, x) {
@@ -222,11 +330,11 @@ window.CoeusLibrary = (() => {
   function dataTable(points, spec) {
     const table = el("table"),
       head = el("tr");
-    head.append(el("th", spec.x_label), el("th", spec.y_label));
+    head.append(el("th", "Source value / item"), el("th", spec.x_label), el("th", spec.y_label));
     table.append(head);
     for (const p of points) {
       const row = el("tr");
-      row.append(el("td", String(p.x)), el("td", String(p.y)));
+      row.append(el("td", p.label || ""), el("td", String(p.x)), el("td", String(p.y)));
       table.append(row);
     }
     return table;
@@ -237,50 +345,21 @@ window.CoeusLibrary = (() => {
       box = el("figure", undefined, "course-visual");
     box.append(el("h3", spec.title), el("p", spec.kind === "source_page" ? "Original source page" :
       "Generated illustration · independently checked", "fine-print"));
+    if (spec.purpose) box.append(el("p", spec.purpose, "visual-purpose"));
+    if (spec.reading_guide) box.append(el("p", `How to read this: ${spec.reading_guide}`,
+      "visual-reading-guide"));
     if (spec.kind === "diagram") {
-      const svg = svgNode("svg", {
-        viewBox: `0 0 660 ${Math.ceil(spec.nodes.length/3)*130+30}`,
-        role: "img",
-        "aria-label": spec.alternative
-      });
-      const pos = new Map(spec.nodes.map((n, i) => [n.id, {
-        x: (i % 3) * 215 + 15,
-        y: Math.floor(i / 3) * 130 + 20
-      }]));
-      for (const edge of spec.edges) {
-        const a = pos.get(edge.source),
-          b = pos.get(edge.target);
-        svg.append(svgNode("line", {
-          x1: a.x + 95,
-          y1: a.y + 35,
-          x2: b.x + 95,
-          y2: b.y + 35,
-          class: "plot-axis"
-        }));
-      }
-      for (const n of spec.nodes) {
-        const p = pos.get(n.id);
-        svg.append(svgNode("rect", {
-          x: p.x,
-          y: p.y,
-          width: 190,
-          height: 70,
-          rx: 9,
-          class: "diagram-node"
-        }), svgNode("text", {
-          x: p.x + 7,
-          y: p.y + 37
-        }, n.label));
-      }
-      box.append(svg);
-      const list = el("ul");
-      for (const e of spec.edges) list.append(el("li",
-        `${spec.nodes.find(n=>n.id===e.source).label} → ${spec.nodes.find(n=>n.id===e.target).label}${e.label?`: ${e.label}`:""}`
-      ));
-      box.append(list);
+      box.append(el("p",
+        "Each concept below leads to its connected ideas through the named relationship.",
+        "fine-print"), relationshipMap(spec));
     }
-    if (spec.kind === "chart") box.append(plot(spec.points, spec), dataTable(spec.points, spec));
-    if (spec.kind === "simulation") {
+    const legacyStatic = spec.kind === "simulation" && (spec.points || []).length > 0;
+    if (spec.kind === "chart" || legacyStatic) box.append(plot(spec.points, spec), dataTable(spec.points,
+      spec));
+    if (legacyStatic) box.append(el("p",
+      "Saved source values are shown directly; these are not an interactive prediction.", "fine-print"
+      ));
+    if (spec.kind === "simulation" && !legacyStatic) {
       const label = el("label", spec.x_label),
         slider = el("input"),
         output = el("output"),
@@ -338,6 +417,7 @@ window.CoeusLibrary = (() => {
     box.append(caption, el("p",
       "A model check is a quality screen, not proof of factual correctness. Check the linked evidence.",
       "fine-print"));
+    box.append(window.CoeusReading.control(box,app.button));
     return box;
   }
   async function refreshVisuals() {
@@ -408,7 +488,17 @@ window.CoeusLibrary = (() => {
       });
       /* Generation stays in the background until the learner opens its panel. */
       await window.CoeusRecovery.loadJobs();
-    }), app.button("Load saved visuals", refreshVisuals));
+    }), app.button("Load saved visuals", refreshVisuals), app.button(
+      "Replace illustrations (uses API)", async () => {
+        if (!confirm(
+            "Generate replacement illustrations using the selected model? Existing illustrations remain until the replacements pass their checks. API usage may be billed."
+            )) return;
+        await app.saveConnection();
+        await app.api(`/api/jobs/visuals/${app.state.concept}?replace=true`, {
+          method: "POST"
+        });
+        await window.CoeusRecovery.loadJobs();
+      }));
     visualContent = el("div");
     visualBox.append(controls, visualContent);
     visualBox.addEventListener("toggle", () => {
@@ -479,6 +569,8 @@ window.CoeusLibrary = (() => {
 
   function init(options) {
     app = options;
+    $("configure-import").addEventListener("click", () => window.CoeusWorkspace.openSettings("configure-import"));
+    for (const id of ["welcome-open", "import-ready-link"]) $(id).addEventListener("click", startReadyCourse);
     $("pdf").addEventListener("change", () => pick($("pdf")));
     $("pdf-folder").addEventListener("change", () => pick($("pdf-folder")));
     $("preview-import").addEventListener("click", () => app.run(previewImport));
@@ -492,7 +584,7 @@ window.CoeusLibrary = (() => {
       app.run(async () => {
         const rows = await app.api(
           `/api/search?q=${encodeURIComponent($("search-query").value)}${app.state.course?`&course_id=${encodeURIComponent(app.state.course.id)}`:""}`
-          );
+        );
         $("search-results").replaceChildren();
         for (const row of rows) {
           const card = el("div", undefined, "evidence-card");
@@ -539,6 +631,7 @@ window.CoeusLibrary = (() => {
   return {
     init,
     startImport,
+    courseReady,
     bookmark,
     openNotebook,
     openSearch: () => openNotebook(true),

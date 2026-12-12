@@ -20,8 +20,14 @@ window.CoeusQuality = (() => {
   async function loadDashboard(courseId) {
     if (window.CoeusWorkspace.isExamMode()) return;
     const data = await app.api(`/api/courses/${courseId}/dashboard`);
+    app.state.nextActivity = data.next;
+    const complete = data.next.type === "complete";
+    const recall = data.next.next_review_at ? ` Next recall: ${new Date(data.next.next_review_at).toLocaleString()}.` : "";
+    $("course-completion").hidden = !complete;
+    $("course-completion").textContent = complete ? `All lessons passed for now.${recall} Revisit lessons or practice whenever you like.` : "";
+    $("next-button").textContent = complete ? "Revisit lessons" : "Continue learning →";
     $("learning-dashboard").hidden = false;
-    $("next-explanation").textContent = `${data.next.title || "All lessons passed"}. ${data.next.reason}`;
+    $("next-explanation").textContent = `${data.next.title || "All lessons passed"}. ${data.next.reason}${recall}`;
     $("passing-policy").textContent = `Passing requirement: ${Math.round(data.assessment_policy.threshold * 100)}% in every included concept. ${data.assessment_policy.scoring} ${data.assessment_policy.short_checks}`;
     $("dashboard-items").replaceChildren();
     for (const item of data.items) {
@@ -70,12 +76,9 @@ window.CoeusQuality = (() => {
       app.run(async () => {
         content.replaceChildren();
         const data = await app.api(`/api/concepts/${app.state.concept}/assessment`);
-        content.append(app.element("p", data.available ? "Every required assessment slot has an eligible checked version." : "Testing is unavailable until a required slot has a checked replacement."));
-        for (const slot of data.slots) content.append(app.element("p", `${slot.objective} · ${slot.skill} · ${slot.difficulty} · ${slot.eligible_versions} eligible version(s), ${slot.retired_versions} retired.`));
-        content.append(app.element("p", data.warning, "fine-print"), app.button("Prepare checked alternatives", async () => {
-          await app.saveConnection(); await app.api(`/api/jobs/quality/${app.state.concept}`, {method: "POST"});
-          /* Generation stays in the background until the learner opens its panel. */ await window.CoeusRecovery.loadJobs();
-        }));
+        content.append(app.element("p", "Scored tests generate new questions every time, with fixed coverage and independent checks. Previously seen questions are available in the practice bank."));
+        for (const slot of data.slots) content.append(app.element("p", `${slot.objective} - ${slot.skill} - ${slot.difficulty} - ${slot.eligible_versions} checked version(s), ${slot.retired_versions} retired.`));
+        content.append(app.element("p", data.warning, "fine-print"));
         await loadReports(content);
       }).finally(() => {loaded = false;});
     });

@@ -7,12 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.src.database import Database
-from backend.src.errors import ContentValidationError, DomainError
-from backend.src.memory import MemoryProvider
-from backend.src.models import CitedText, QuestionBank, Teaching
-from backend.src.providers import HTTPProvider, ProviderConfig
-from backend.src.sources import source_excerpts, validate_citations
+from backend.database import Database
+from backend.errors import ContentValidationError, DomainError
+from backend.generation.engine import GenerationEngine
+from backend.generation.providers import HTTPProvider, ProviderConfig
+from backend.materials import source_excerpts, validate_citations
+from backend.schemas import CitedText, QuestionBank, Teaching
 from tests.conftest import TEXT, concept_ids, make_pdf
 from tests.test_sources_and_providers import StructuredReply
 
@@ -126,7 +126,8 @@ def test_failed_audit_keeps_teaching_across_restart_and_rebuilds_rejected_bank(h
     with TestClient(restarted, base_url="http://localhost") as second:
         assert second.post(f"/api/concepts/{first}/lesson").status_code == 200
         assert sum(call[2] is Teaching for call in provider.calls) == 1
-        assert sum(call[2] is QuestionBank for call in provider.calls) == 2
+        assert sum(call[2] is QuestionBank for call in provider.calls) == 1
+        assert sum(call[2].__name__ == "QuestionReplacements" for call in provider.calls) == 2
 
 
 def test_failed_provider_response_is_saved_privately_with_request_logs(harness):
@@ -149,7 +150,7 @@ def test_failed_provider_response_is_saved_privately_with_request_logs(harness):
     provider = HTTPProvider(
         ProviderConfig("deepseek", "deepseek-flash", secret), httpx.MockTransport(handler)
     )
-    memory = MemoryProvider(app.state.database, provider, "test-owner")
+    memory = GenerationEngine(app.state.database, provider, "test-owner")
     with pytest.raises(DomainError, match="Generation reference"):
         asyncio.run(memory.generate("System", "PRIVATE_PROMPT", StructuredReply))
     with app.state.database.connect() as connection:

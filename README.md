@@ -7,9 +7,13 @@ A student can upload a file of content of their choosing, or have access to a pr
 
 Still in construction.
 
-Approved roadmap and deferred items: [feature decisions and implementation sequence](docs/features-for-review.md).
-Implementation checkpoints: [all sections and follow-ups manually validated by the user on 10 December 2026](docs/implementation-sections.md).
+Approved roadmap and deferred items: [feature decisions and implementation sequence](docs/round-01-core-learning/features-for-review.md).
+Implementation checkpoints: [all sections and follow-ups manually validated by the user on 10 December 2026](docs/round-01-core-learning/implementation-sections.md).
 Changes: [changelog](CHANGELOG.md).
+Backend maintenance: [workflow and module navigation](backend/README.md).
+Feature review rounds: [documentation index](docs/README.md).
+Reviewed UI scope and decisions: [Round 02 - UI and quality of life](docs/round-02-ui-qol/features-for-review.md).
+Current UI checkpoint: [Round 02 Group 1 manual validation](docs/round-02-ui-qol/implementation-groups.md#group-1-manual-validation).
 
 ## Local prototype
 
@@ -120,13 +124,27 @@ and is not used by the prototype.
 
 ### Saved content and development diagnostics
 
-The frontend queues course plans, lessons, and teacher replies as durable local
+The frontend queues course plans, lessons, fresh tests, and teacher replies as durable local
 jobs. **Generation tasks** stays minimized by default; its sidebar button shows active
 work and tasks needing attention. Open it for stages, cancellation, resumption,
-and finished course links. Individual task details also start collapsed. Refreshing does not cancel generation. A job interrupted while
-running requires explicit resumption after restart; validated stages are reused.
+and finished course links. Individual task details also start collapsed. Refreshing does not cancel generation.
+Unfinished jobs continue automatically after restart; validated stages are reused.
+Recoverable model-quality and temporary service problems trigger saved automatic
+retries. Technical details live under Development diagnostics. Access, credit and
+usage-limit problems show an actionable waiting state; Continue saved preparation
+uses your current connection settings. Cancel remains final.
+
+Automatic recovery uses provider access and can incur additional charges. By default,
+six unsuccessful preparation cycles per task are allowed per 24-hour recovery window,
+then the saved task waits for its next automatic window. Retry timing is shown; Try now
+requests an earlier attempt. A cycle can make several model calls. Existing configured
+token/spending limits apply to every call; retrying never bypasses them.
+Import shows model-connection readiness beside the form. **Configure model** opens
+settings and returns to the intact selection/goal. When a course finishes, **Start
+learning** opens its next lesson directly; task details can stay minimized.
+
 Only one generation job runs at a time. Use one server process/Uvicorn worker.
-Checked alternatives and independent issue reviews use the same job controls.
+Fresh tests and independent issue reviews use the same job controls.
 Cancellation stops local processing but cannot guarantee the provider stops billing.
 Tutor replies stream as provisional text and enter the transcript only after
 schema and citation validation. Compatible servers may return a complete response.
@@ -153,7 +171,7 @@ so restoring an older course library cannot reset spending counters. The archive
 Deleting a course moves it to Trash; restore preserves its history. Permanent
 deletion requires a separate confirmation and does not erase existing backups.
 The first Section 1 schema upgrade saves a consistent SQLite snapshot before
-migration. See the [manual checklist](docs/implementation-sections.md#section-1-manual-validation).
+migration. See the [manual checklist](docs/round-01-core-learning/implementation-sections.md#section-1-manual-validation).
 
 Course overview pages use `/courses/{course_id}` and individual lessons use
 `/courses/{course_id}/lessons/{concept_id}`. These are FastAPI routes with actual
@@ -213,8 +231,9 @@ Get-Content data/logs/coeus.jsonl -Tail 30
 Citation generation prefers server-issued excerpt IDs, resolved to exact source
 pages and quotes. Direct quotes are checked with whitespace/Unicode normalization;
 invented citations remain rejected. Schema and citation errors receive up to two
-repairs with specific failed-field feedback before generation stops. Transport
-failures are not automatically retried. Known DeepSeek models use non-thinking
+repairs with specific failed-field feedback per request. Durable generation jobs
+schedule further recovery for rejected content or temporary transport failures,
+retaining validated stages and accounting for potentially billed retries. Known DeepSeek models use non-thinking
 mode and an explicit output budget for these structured generation tasks.
 
 ### Learning rules
@@ -265,7 +284,7 @@ Exact matching establishes provenance, not factual truth. Embedded PDF viewers u
 when a test begins; the application cannot revoke files or outside tabs already owned
 by the learner. OCR and automatic figure interpretation remain deferred.
 
-See the [Section 3 manual checklist](docs/implementation-sections.md#section-3-manual-validation).
+See the [Section 3 manual checklist](docs/round-01-core-learning/implementation-sections.md#section-3-manual-validation).
 
 ### Assessment and progression
 
@@ -286,16 +305,50 @@ history. Question retirement requires two consistent blind evidence checks.
 Reports and reviews never regrade historical attempts, grant credit, change
 readiness, waive objectives, or unlock content. There is no student key editor.
 
-Use **Prepare checked alternatives** in the lesson's coverage controls to generate
-a small reserve at additional provider cost. Alternatives must retain their slot's
-objective, skill, difficulty target, and single/multiple-answer form, pass duplicate
-checks, and pass independent solving and coverage checks. Tests prefer unseen
-versions within fixed slots. A confirmed faulty version is excluded from future
-tests; if its slot has no eligible version, testing stops until a checked
-replacement is prepared. Issued attempts retain their exact versions and keys.
+Every scored attempt uses fresh, independently checked questions. A prepared test
+that has never been issued stays available; it is not regenerated just because the
+page was refreshed. Question count, objective coverage, reasoning skills, difficulty
+targets, and single/multiple-answer form remain fixed. Freshness and blind
+key/coverage checks still control publication, with automatic recovery on failure.
+
+Use **Begin test**, directly below the current lesson title above the adjustable
+workspace panes. A ready test opens immediately without a provider call. Otherwise,
+preparation continues and the test opens automatically when ready; there is no second
+start action. You can keep studying meanwhile. **Keep studying** withdraws automatic
+opening while retaining any prepared test. An explicit pending start survives page
+reload on the same course/lesson; background preparation alone never opens a test.
+
+Expand **Prepared tests & material** to see unattempted tests, preparation/attempt
+states, and which lessons have been generated. This inventory reads saved records
+rather than the recent generation-task list, so an older ready test remains usable.
+
+Opening a lesson automatically prepares its test, the rest of the current chapter,
+the current chapter review test, and the next chapter's material. Requested work and
+current tests take priority over future chapter preparation. Future lessons stay
+private and unintroduced until their prerequisite tests are passed and the lesson
+is opened. Reopening an already prepared lesson/test does not regenerate it. This
+preparation uses your selected provider and existing usage limits. Cancelled
+background work is not silently recreated by other preload completions.
+
+Study panes are hidden during tests. In-flight generation can finish its current
+provider request, then pauses at a checkpoint; queued work waits until the test ends.
+This avoids discarding already-billed background work to start a ready test. Refresh
+restores an already active test and draft. See [the smooth study flow and manual
+checks](docs/assessment/smooth-study-flow.md).
+
+Open **Practice question bank** in the course actions to practise previously issued
+questions by lesson. Questions enter the bank when issued, including tests left
+without submission; generated but unissued questions stay private. Confirmed faulty
+items and held-out evaluation forms are excluded. Practice works without a model
+call and gives scored feedback, but changes no mastery, unlocks, remediation, learning
+gaps, or recall intervals. Study material remains unavailable during either test mode.
+Existing attempts and their keys remain unchanged. The technical API purpose
+`practice` retains its historical meaning of a scored mastery check; `bank_practice`
+is the separate progress-neutral mode.
+See [fresh tests and practice validation](docs/assessment/fresh-tests.md).
 Only a new objectively successful assessment supplies evidence to resolve a prior
-mistake. See the [Section 2 manual checklist](docs/implementation-sections.md#section-2-manual-validation)
-and [accessibility validation record](docs/accessibility-section-2.md).
+mistake. See the [Section 2 manual checklist](docs/round-01-core-learning/implementation-sections.md#section-2-manual-validation)
+and [accessibility validation record](docs/round-01-core-learning/accessibility-section-2.md).
 
 - The plan's sequence is fixed after generation. The backend requires all previous
   concepts to have passed before a new concept can be opened; the tutor cannot
@@ -382,7 +435,7 @@ new records and retains previous observations. The explicit local report uses
 anonymous topic labels with scores, missing observations, and optional time;
 no text, source titles, identifiers, API keys, or telemetry are sent.
 Study material, notebook/search, visuals, generation, and exports stay unavailable
-during ordinary and evaluation tests. See the [Section 4 manual checklist](docs/implementation-sections.md#section-4-manual-validation).
+during ordinary and evaluation tests. See the [Section 4 manual checklist](docs/round-01-core-learning/implementation-sections.md#section-4-manual-validation).
 
 ### Prototype limits
 
@@ -410,9 +463,9 @@ research, authoritative-source selection, and stronger contradiction detection
 remain future work.
 
 Tests are consistently graded but are **not psychometrically standardized**.
-AI-authored questions and their independent checks can both be wrong. The small
-reserve can repeat after exhaustion, and difficulty labels are not empirically
-calibrated. Repetition can reward memorization. Passing is a prototype mastery signal, not proof
+AI-authored questions and their independent checks can both be wrong. Fresh-scenario
+checks reduce reuse, but difficulty labels are not empirically calibrated.
+Passing is a prototype mastery signal, not proof
 of durable understanding. Learning-speed and delayed-recall improvements have
 not yet been demonstrated. See [the specification](docs/specification.md) for
 decisions, architecture, and evaluation plans.
@@ -437,6 +490,8 @@ node --check backend/static/library.js
 node --check backend/static/render.js
 node --check backend/static/reference.js
 node --check backend/static/course-notebook.js
+node --check backend/static/layout.js
+node --check backend/static/navigation.js
 node --test tests/frontend_model_picker.test.cjs
 node --test tests/frontend_workspace.test.cjs
 ```
@@ -444,3 +499,60 @@ node --test tests/frontend_workspace.test.cjs
 The tests inject synthetic provider replies and mocked HTTP transports. They do
 not use paid API credentials. Real model quality and provider interoperability
 must also be evaluated with configured credentials and representative PDFs.
+
+
+### Round 02 workspace and navigation controls
+
+Pane title bars can be dragged to reorder the workspace. **Arrange pane** also
+provides Move earlier/Move later and Narrower/Wider controls. Dividers support
+pointer dragging and keyboard Left/Right, Home and End. Rows adapt to available
+width, retaining readable pane sizes and using a full-width stack on small screens.
+Openness, order and relative widths are saved per course on this browser/device.
+
+Use the workspace preset selector for Reading, Read and discuss, Read and write,
+or Source comparison. **Save my layout** stores one personal arrangement for the
+course; **My layout** restores it. Reset layout keeps that personal preset. **Focus
+pane** temporarily shows one pane and hides secondary utility panels; **Restore
+workspace** returns to the previous arrangement. Test mode overrides these controls.
+
+The course outline supports title filtering, Jump to current lesson, expand/collapse
+and saved expansion/sidebar position. Course/chapter/unit breadcrumbs orient the
+lesson; Previous/Next navigation follows the fixed sequence and explains a locked
+next step. The library adds title search, recent/alphabetical/creation sorting,
+pins and device-local last-opened information. Filtering keeps the active course
+and outline visible. These controls do not unlock topics or alter assessment.
+
+These preferences contain metadata and are outside learning archives. Clearing
+browser storage resets them. The [Group 1 checklist](docs/round-02-ui-qol/implementation-groups.md#group-1-manual-validation)
+is user-accepted as done on 12 December 2026; the accepted first round remains recorded separately.
+
+
+### Tutor external references and clearer illustrations
+
+For an outside explanation, check **Look up external references for this reply**,
+enter short **Public search keywords**, and send. Lookup uses English/Spanish
+Wikipedia and Europe PMC research abstracts; results are explicitly labelled
+external and cited separately from uploaded course material. Keywords go to the
+public search services. The checkbox resets after sending. It is a per-reply
+supplement and does not change an uploaded-only course's generated lessons, strict
+progression or scoring. `COEUS_EXTERNAL_RESEARCH=false` still disables lookup.
+
+Saved diagrams now use wrapping relationship cards. Charts include numeric axes,
+readable labels and exact-value tables; new visuals also explain their purpose and
+how to read them. **Replace illustrations (uses API)** can generate checked
+alternatives while keeping existing visuals until replacement succeeds.
+
+Saved tutor replies recover from failed UI refreshes, and late draft events cannot
+overwrite a completed reply. Restart the backend and use Ctrl+F5 after updating.
+See the [follow-up scope and manual checks](docs/round-02-ui-qol/tutor-and-visual-followups.md).
+
+
+### When independent assessment checking rejects a generated question
+
+A well-formed disagreement now triggers a bounded targeted rewrite of the disputed
+unpublished question slots, followed by another blind check of the full bank. Valid
+teaching and unaffected questions are retained. The judge is not coached to accept
+an author's key. Persistent disagreement still stops generation; published tests,
+mastery and prerequisites are unchanged. Restart after updating, then use **Resume
+unfinished stage** on the failed lesson task. No PDF re-upload is needed.
+See [recovery details](docs/round-02-ui-qol/assessment-generation-recovery.md).

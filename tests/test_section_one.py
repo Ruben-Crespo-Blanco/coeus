@@ -14,11 +14,11 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.src.database import Database
-from backend.src.jobs import text_preview
-from backend.src.models import QuestionBank, Teaching
-from backend.src.providers import HTTPProvider, ProviderConfig
-from backend.src.work_context import stream
+from backend.database import Database
+from backend.generation.jobs import text_preview
+from backend.generation.providers import HTTPProvider, ProviderConfig
+from backend.runtime import stream
+from backend.schemas import QuestionBank, Teaching
 from tests.conftest import FakeProvider, NoResearch, concept_ids, issue, make_pdf, submission
 from tests.test_sources_and_providers import StructuredReply
 
@@ -160,7 +160,7 @@ def test_job_cancellation_and_explicit_resume_preserve_valid_stages(harness, cou
     assert sum(call[2] is Teaching for call in provider.calls) == 1
 
 
-def test_running_job_is_interrupted_after_shutdown_and_can_resume(tmp_path):
+def test_running_job_continues_automatically_after_shutdown(tmp_path):
     settings = Settings(data_dir=tmp_path, external_research=False)
     provider = FakeProvider()
     started = threading.Event()
@@ -186,8 +186,6 @@ def test_running_job_is_interrupted_after_shutdown_and_can_resume(tmp_path):
     with TestClient(
         create_app(settings, lambda request: provider, NoResearch()), base_url="http://localhost"
     ) as client:
-        assert client.get(f"/api/jobs/{identifier}").json()["status"] == "interrupted"
-        assert client.post(f"/api/jobs/{identifier}/resume").status_code == 200
         assert wait_job(client, identifier)["status"] == "succeeded"
 
 
@@ -355,3 +353,21 @@ def test_upgrade_takes_a_consistent_pre_migration_snapshot(tmp_path):
         connection.execute("PRAGMA user_version=1")
     database.initialize()
     assert list((tmp_path / "backups").glob("before-section-1-*.sqlite3"))
+
+
+def test_review_flags_recover_and_cannot_reference_other_questions(harness, course):
+    client, app, provider = harness
+    first, _ = concept_ids(course)
+    client.post(f"/api/concepts/{first}/lesson")
+    attempt = issue(client, course["id"], first)
+    path = f"/api/exams/{attempt['id']}/draft"
+    flag = attempt["questions"][0]["id"]
+    assert client.post(path, json={"flags": [flag]}).status_code == 200
+    with TestClient(
+        create_app(app.state.settings, lambda request: provider), base_url="http://localhost"
+    ) as restarted:
+        assert restarted.get(path).json()["flags"] == [flag]
+        assert restarted.post(path, json={"flags": ["not-issued"]}).status_code == 400
+        assert restarted.post(path, json={"flags": [flag, flag]}).status_code == 400
+        assert restarted.get(path).json()["flags"] == [flag]
+        assert restarted.get("/api/active-exam").json()["id"] == attempt["id"]

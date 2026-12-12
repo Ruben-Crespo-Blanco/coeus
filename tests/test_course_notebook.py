@@ -5,7 +5,7 @@ import io
 import json
 import zipfile
 
-from backend.src.database import Database, encode
+from backend.database import Database, encode
 from tests.conftest import concept_ids, issue, make_pdf
 
 

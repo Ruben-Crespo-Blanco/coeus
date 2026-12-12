@@ -7,10 +7,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from backend.src.evaluation import EvaluationBank
-from backend.src.models import AssessmentAudit, CoursePlan, QuestionBank
-from backend.src.quality_models import VariantAudit
-from backend.src.visuals import Visual, VisualAudit, VisualPlan, calculate, formula
+from backend.app import create_app
+from backend.assessment.evaluation import EvaluationBank
+from backend.config import Settings
+from backend.learning.visuals import Visual, VisualAudit, VisualPlan, calculate, formula, interval
+from backend.schemas import AssessmentAudit, CoursePlan, QuestionBank, VariantAudit
 from tests.conftest import TEXT, concept_ids, issue, make_pdf, submission
 from tests.test_section_one import wait_job
 
@@ -48,6 +49,8 @@ def extended(harness, monkeypatch):
                         Visual(
                             kind="simulation",
                             title="Proportional change",
+                            purpose="Show a proportional relationship.",
+                            reading_guide="Move x and read the resulting y.",
                             caption=cited,
                             alternative="A straight line showing an illustrative proportional relationship.",
                             expression="2*x",
@@ -361,9 +364,6 @@ def test_launcher_readiness_without_starting_or_opening_a_browser(tmp_path):
 def test_production_profile_lock_prevents_a_second_server_before_job_recovery(tmp_path):
     from fastapi.testclient import TestClient
 
-    from backend.app import create_app
-    from backend.config import Settings
-
     settings = Settings(data_dir=tmp_path)
     with TestClient(create_app(settings), base_url="http://localhost") as first:
         assert first.get("/api/health").json()["profile"]
@@ -373,7 +373,6 @@ def test_production_profile_lock_prevents_a_second_server_before_job_recovery(tm
 
 
 def test_hidden_formula_poles_and_unsupported_domains_are_rejected():
-    from backend.src.visuals import interval
 
     with pytest.raises(ValueError):
         interval("1/(x-0.125)", 0, 1)
@@ -409,3 +408,30 @@ def test_original_page_snapshots_are_bounded_private_and_test_locked(extended, c
     client.post(f"/api/exams/{attempt['id']}/leave")
     client.delete(f"/api/courses/{course['id']}")
     assert client.get(path).status_code == 404
+
+
+def test_illustration_replacement_keeps_old_version_until_new_checks_pass(extended, course):
+    client, _, provider = extended
+    first = open_first(client, course)
+    initial = client.post(f"/api/jobs/visuals/{first}").json()
+    assert wait_job(client, initial["id"])["status"] == "succeeded"
+    previous = client.get(f"/api/concepts/{first}/visuals").json()
+    original = provider._generate
+
+    async def changed_visual(system, prompt, output):
+        value = await original(system, prompt, output)
+        if output is VisualPlan:
+            value.visuals[0].title += " replacement"
+        return value
+
+    provider._generate = changed_visual
+    provider.reject_visual = True
+    replacement = client.post(f"/api/jobs/visuals/{first}?replace=true").json()
+    assert wait_job(client, replacement["id"])["status"] == "failed"
+    assert client.get(f"/api/concepts/{first}/visuals").json() == previous
+    provider.reject_visual = False
+    resumed = client.post(f"/api/jobs/{replacement['id']}/resume").json()
+    assert wait_job(client, resumed["id"])["status"] == "succeeded"
+    saved = client.get(f"/api/concepts/{first}/visuals").json()
+    assert saved[0]["id"] != previous[0]["id"]
+    assert saved[0]["spec"]["reading_guide"]

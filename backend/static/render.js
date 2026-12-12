@@ -117,14 +117,22 @@ window.CoeusRender = (() => {
   }
 
   function inline(parent, text) {
-    const pattern = /(`[^`\n]+`|\\\([\s\S]*?\\\)|\$[^$\n]+\$)/g;
+    const pattern = /(`[^`\n]+`|\\\([\s\S]*?\\\)|\$[^$\n]+\$|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\s)]+\))/g;
     let index = 0;
-    for (const m of text.matchAll(pattern)) {
-      parent.append(document.createTextNode(text.slice(index, m.index)));
-      const value = m[0];
-      parent.append(value[0] === "`" ? node("code", value.slice(1, -1)) : math(value.startsWith("\\(") ?
-        value.slice(2, -2) : value.slice(1, -1)));
-      index = m.index + value.length;
+    for (const match of text.matchAll(pattern)) {
+      parent.append(document.createTextNode(text.slice(index, match.index)));
+      const value = match[0];
+      if (value.startsWith("`")) parent.append(node("code", value.slice(1,-1)));
+      else if (value.startsWith("**")) parent.append(node("strong", value.slice(2,-2)));
+      else if (value.startsWith("[")) {
+        const parts = value.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+        if (/^(https?:\/\/|\/courses\/)/i.test(parts[2])) {
+          const link = node("a", parts[1]); link.href = parts[2];
+          if (/^https?:/i.test(parts[2])) {link.target="_blank";link.rel="noopener noreferrer";}
+          parent.append(link);
+        } else parent.append(document.createTextNode(value));
+      } else parent.append(math(value.startsWith("\\(") ? value.slice(2,-2) : value.slice(1,-1)));
+      index = match.index + value.length;
     }
     parent.append(document.createTextNode(text.slice(index)));
   }

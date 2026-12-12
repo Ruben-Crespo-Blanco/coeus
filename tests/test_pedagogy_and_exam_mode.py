@@ -4,7 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.src.pedagogy import assessment_load, clean_teaching, natural_text
+from backend.materials import clean_teaching, natural_text
+from backend.policy import assessment_load
 from tests.conftest import concept_ids, issue, submission
 
 
@@ -108,7 +109,10 @@ def test_old_question_banks_are_sampled_without_deleting_saved_questions(harness
             connection.execute("SELECT lesson FROM concepts WHERE id = ?", (first,)).fetchone()[0]
         )
         template = lesson["questions"][0]
-        lesson["questions"] = [{**template, "id": f"legacy-q{i}"} for i in range(5)]
+        lesson["questions"] = [
+            {**template, "id": f"legacy-q{i}", "skill": "explain" if i == 0 else "apply"}
+            for i in range(5)
+        ]
         connection.execute(
             "UPDATE concepts SET lesson = ? WHERE id = ?", (json.dumps(lesson), first)
         )
@@ -144,9 +148,9 @@ def test_shorter_reviews_prioritize_mistakes_without_forgetting_untested_gaps(ha
     first_questions = [
         question for question in review["questions"] if question["concept_id"] == first
     ]
-    assert len(first_questions) == 1 and first_questions[0]["id"] in {
-        item["question_id"] for item in failed
-    }
+    assert len(first_questions) == 1
+    assert first_questions[0]["id"] not in {item["question_id"] for item in failed}
+    assert first_questions[0]["skill"] in {item["skill"] for item in failed}
     client.post(f"/api/exams/{review['id']}/submit", json=submission(review))
     with app.state.database.connect() as connection:
         remaining = json.loads(

@@ -44,10 +44,12 @@ These are implementation choices, not established educational constants:
   was introduced; it cannot prove the learner actually read it.
 - The learner initiates tests after reading/discussion. Tutor judgments cannot
   grant mastery or advance the concept sequence.
-- Lesson checks sample 2–5 saved questions according to content length. Unit checks
+- Lesson checks generate 2–5 fresh checked questions according to content length. Unit checks
   use up to two per lesson; chapter/course checks use one per lesson; recall uses
   up to two. Every included lesson is represented. Mistakes take selection priority;
   untested mistakes are retained. Previously issued tests remain immutable snapshots.
+  Every new scored attempt uses newly authored, independently checked scenarios;
+  previously issued questions are reserved for progress-neutral bank practice.
 - Returning to missed items takes priority over due recall, then new learning in
   the suggested next activity. The learner can still navigate unlocked material.
 - Passing once preserves access permanently. A later failure records a current
@@ -62,25 +64,23 @@ These are implementation choices, not established educational constants:
 
 ## Architecture
 
+See [backend navigation](../backend/README.md) for workflow entry points and saved-state ownership.
+
 | Component | Responsibility |
 | --- | --- |
-| `backend/app.py` | Application factory, lifecycle, local-origin boundaries, HTTP routes, frontend serving |
-| `backend/config.py` | Environment configuration and learning-policy defaults |
-| `backend/src/models.py` | Validated API requests and AI-output schemas |
-| `backend/src/database.py` | SQLite schema, transactions, connection lifecycle |
-| `backend/src/providers.py` | Provider protocol, HTTP adapters, structured-output validation |
-| `backend/src/sources.py` | PDF extraction, Wikipedia evidence, quote verification |
-| `backend/src/curriculum.py` | Course planning, lesson creation, blind bank checking, remedial lessons |
-| `backend/src/learning.py` | Access checks, immutable issued tests, grading, progress and recall |
-| `backend/src/tutor.py` | Cited Socratic interaction using lesson and failed-answer context |
-| `backend/src/memory.py` | Persistent validated generation stages and private diagnostic drafts |
-| `backend/src/observability.py` | Structured rotating development logs and request correlation |
-| `backend/src/credentials.py` | Per-provider OS keyring storage and nonsecret connection preferences |
-| `backend/src/pedagogy.py` | Natural teaching voice, content-based question load, active-test study lock |
-| `backend/src/learning_support.py` | Evidence-linked learning gaps, annotations, review batches and deferral |
-| `backend/src/usage.py` | Per-call accounting, configured price estimates, local usage limits |
-| `backend/src/evidence.py` | Original PDF retention/attachment and verified source highlighting |
-| `backend/src/study_api.py` | Study-support, evidence, review and usage HTTP boundaries |
+| `backend/app.py` | Application assembly, lifecycle and explicit task-handler registration |
+| `backend/api/` | HTTP endpoints grouped by courses, study, assessments, settings and library; shared HTTP boundaries |
+| `backend/config.py`; `database.py`; `schemas.py` | Configuration, SQLite schema/transactions and validated shared contracts |
+| `backend/policy.py`; `runtime.py` | Prerequisite/study access, scope selection, logs, locks and cooperative generation hooks |
+| `backend/learning/courses.py`; `lessons.py` | PDF import, batched planning, lesson creation and targeted remediation |
+| `backend/learning/progress.py`; `workspace.py` | Mastery/recall, gaps, navigation, notes, notebook, drafts and reading positions |
+| `backend/learning/tutor.py`; `visuals.py` | Saved tutoring/external lookup and cited visual aids |
+| `backend/assessment/preparation.py` | Begin test, saved ready forms, preparation inventory and bounded preparation ahead |
+| `backend/assessment/questions.py`; `items.py`; `attempts.py` | Shared authorship/audit/repair, model-free item versions, deterministic snapshots/grading |
+| `backend/assessment/reviews.py`; `evaluation.py` | Verified learner reports and separate held-out evaluations |
+| `backend/generation/engine.py`; `providers.py` | Structured-output repair and validated cache; service transport and OS keyring credentials |
+| `backend/generation/jobs.py`; `usage.py` | Durable scheduling/retry/cancellation and per-call accounting/allowances |
+| `backend/materials.py`; `archives.py` | Source evidence, PDFs, citations and reference lookup; learning archives and course lifecycle |
 | `backend/static/` | Framework-free HTML/CSS/JavaScript template |
 | `tests/` | Free, deterministic integration and provider-contract verification |
 
@@ -94,8 +94,8 @@ Server-issued excerpt IDs reduce transcription failures. Unresolved quote mismat
 unsupported bank keys, ambiguous audit results, and provider failures stop generation
 without publishing partial learning content. Teaching and question generation are
 separate persisted stages. Valid teaching survives a failed audit; a rejected
-question bank is regenerated. Transport failures are not automatically
-retried because an already processed request may incur another charge. Concurrent
+question bank is regenerated. The individual provider request does not retry transport
+failures; durable jobs schedule bounded, accounted recovery attempts because an already processed request may incur another charge. Concurrent
 first opens can still cause duplicate generation costs; the first saved lesson
 wins on the legacy synchronous endpoints. The frontend uses persistent, deduplicated
 jobs with cancellation, stage reuse, and explicit interrupted-job resumption.
@@ -153,7 +153,9 @@ All paths below are under `/api`; interactive schemas are available at `/docs`.
 | `GET /concepts/{id}/messages` | Saved tutor dialogue |
 | `GET /concepts/{id}/conversation` | Dialogue with course/chapter/unit context and saved understanding state |
 | `POST /concepts/{id}/messages` | Ask a question or answer the tutor |
-| `POST /courses/{id}/exams` | Issue/resume a concept, unit, chapter, or course test |
+| `POST /courses/{id}/exams` | Issue a prepared fresh test, generate inline for API clients, resume an active test, or start bank practice |
+| `POST /jobs/exams/{course_id}` | Queue durable fresh test preparation; ready forms require explicit start |
+| `GET /courses/{course_id}/question-bank` | List lessons and counts of eligible previously seen practice questions |
 | `POST /exams/{id}/submit` | Validate and grade one issued attempt |
 | `GET /active-exam` | Resume the local learner's active test after refresh/restart |
 | `POST /exams/{id}/leave` | Leave a test without grading or changing mastery |
@@ -187,7 +189,7 @@ measure study duration or run a controlled learning study.
 
 ## Remaining product decisions
 
-The [approved feature roadmap](features-for-review.md) records the user's decisions
+The [approved feature roadmap](round-01-core-learning/features-for-review.md) records the user's decisions
 for the next development stages. Feature approval does not mean implementation is
 complete. Course editing (F13) is reserved for future course managers and is not a
 student capability. OCR and figure interpretation (F16) remain deferred; multi-PDF
@@ -212,7 +214,7 @@ Source policy is fixed at import and forms part of the import identity. Uploaded
 courses do not request supplementary research. Optional PDF assets, gaps/evidence,
 teaching modes, and review deferrals are included in schema-version-4 archives,
 with older learning archives still accepted.
-See [implementation checkpoints](implementation-sections.md) for acceptance steps.
+See [implementation checkpoints](round-01-core-learning/implementation-sections.md) for acceptance steps.
 Section 4 implements the approved reference tools, multi-PDF import, local launcher,
 optional evaluation, and visual explanations described below. It does not reinstate
 deferred OCR.
@@ -382,7 +384,130 @@ No automatic teaching generation or provider call accompanies notebook use.
 ### Manual implementation acceptance (10 December 2026)
 
 The user validated all implementation-section checklists and follow-ups, including
-the course notebook and adaptive workspace. The [acceptance record](implementation-sections.md)
+the course notebook and adaptive workspace. The [acceptance record](round-01-core-learning/implementation-sections.md)
 marks these as user-validated. Historical automated/browser limitations remain
 documented; no additional agent-run tests or formal conformance/efficacy claims
 are implied. Deferred manager editing and OCR/figure interpretation remain deferred.
+
+
+### Round 02 Group 1: layout and navigation
+
+UI01-UI04 add frontend-only modules `layout.js` and `navigation.js`. The former
+stores per-course validated pane order, open flags, relative widths and one personal
+preset in `coeus.layout.{course_id}`. Responsive flex rows have a 300 CSS-pixel
+multi-pane minimum; single-pane narrow rows use available width. Dividers provide
+pointer and keyboard control. Actual DOM order follows pane order, with a
+state-preserving browser move operation when available. Focus view is temporary,
+leaves underlying state intact and exits before exam visibility is captured.
+
+The latter uses existing course/progress responses for title filtering, breadcrumbs,
+sequential previous/next actions, persistent outline expansion/sidebar position,
+and library sorting/pins. `coeus.library` stores sort, pins and device-local recency;
+`coeus.navigation.{course_id}` stores expansion/scroll state. None contains keys or
+lesson text. No backend schema, archive, provider or scoring changes are made.
+Current-course visibility is preserved even when its title misses a library filter.
+Locked topics remain non-actionable and test mode hides/inerts all new study controls.
+
+See the [new manual checkpoint](round-02-ui-qol/implementation-groups.md). Round 01's
+acceptance does not validate these changes. Groups 2-3 remain unimplemented; UI05 is
+deferred and UI08 rejected.
+
+
+### Fresh scored tests and historical practice (11 December 2026)
+
+Every new mastery, cumulative or due-recall attempt uses newly authored scenario
+versions, preserving fixed slots, objectives, skill/difficulty targets and multi-select
+requirements. The author sees previous course prompts; Unicode-aware lexical checks
+reject repeats and renumbering. A blind FreshTestAudit independently solves keys,
+checks ambiguity/coverage/difficulty and explicitly confirms a novel reasoning scenario.
+Held-out evaluation prompts remain excluded and are never disclosed to the author.
+There is no fallback to previously seen or reserve items after generation failure.
+
+The UI queues durable `exam` jobs. Private `test-preparation:` app-state records retain
+checked items per concept across retries, bind a ready preparation to one scope and
+purpose, and are consumed transactionally on issuance. Public job results contain only
+metadata. Previously exposed IDs are checked again during issuance. Starting is an
+explicit learner action; completion alone never activates test isolation. Existing
+active attempts remain recoverable without generating new questions. Duplicate active
+preparation requests for a scope share one background job. Course deletion purges the
+private preparation state; backup/restore retains it with the other local records.
+
+The question bank derives only from issued ordinary/recall snapshots, including left
+attempts and pre-change history. Unissued drafts, retired items and evaluation forms
+are excluded. `bank_practice` attempts reuse those questions without model access,
+use the normal isolated test workspace and exact-set feedback, and bypass all mastery,
+recall, remediation and assessed-gap mutations. They also stay out of dashboard/review
+recency evidence. Historical `purpose=practice` remains the mastery-check API value.
+Held-out opt-in evaluation protocols retain their separate one-use forms.
+
+Manual validation: [fresh tests and practice bank](assessment/fresh-tests.md).
+
+
+Fresh-test recovery (11 December 2026): per-question audit diagnostics distinguish
+novelty, ambiguity, key and coverage failures. One automatic replacement round per
+run keeps valid questions server-side unchanged and blindly rechecks the full bank.
+Persistent failures retain a context-bound `fresh-bank:{preparation}:{concept}` draft
+for targeted resumption, separate from lesson recovery and other retakes. New
+reasoning situations are required; changing names or a presentation setting is not
+novelty, while the same objective and accurate historical facts are allowed. Fresh
+audit cache rejection is scoped to its pending proposal, including resume paths.
+Private draft state clears after publication or course purge and survives Trash.
+
+
+### Durable automatic generation recovery (11 December 2026)
+
+Production Settings enable automatic recovery. Durable jobs classify recoverable
+content/format/schema failures and temporary transport/provider failures as `retrying`;
+access, balance, usage, missing-input and context-capacity blockers as `blocked`.
+Retries use persisted `job-recovery:{id}` app state and due-time worker selection,
+not a sleeping worker. The default six unsuccessful cycles per 24-hour task window
+limit repeated automatic calls; exhausted windows defer automatically rather than
+failing. Explicit Try now remains available. All calls retain existing usage accounting
+and configured caps, including unknown-usage blocking. No provider/model fallback
+is implicit. Direct synchronous API clients retain their error contract; learner UI
+requests use durable jobs.
+
+Fresh-question repair checkpoints one slot at a time, carrying only failed-check
+names and rejected prompts back to the author. Whole-bank blind verification still
+controls publication. Exact referenced legacy audit diagnostics can populate old
+pending drafts without adopting another preparation's bank. Earlier accepted banks,
+immutable attempts, gates and practice isolation are retained.
+
+Jobs interrupted at shutdown resume automatically. Persisted wait timing survives
+restart and archive restore. Explicit cancellation is preserved. Only the latest
+pre-upgrade failed test request is automatically adopted at startup. Other historical
+failed requests remain historical. Blocked/manual continuation can update connection
+configuration without retaining keys in job payloads. Raw model failures stay in
+private diagnostics, available through GET /api/jobs/{id}/diagnostics under study
+access restrictions; public job state exposes progress, retry timing and meaningful
+access actions. UI version tracking ignores stale failure snapshots after recovery.
+
+
+### Prepared study flow (12 December 2026)
+
+GET /api/courses/{id}/assessments exposes metadata-only preparation/attempt and
+lesson-generation inventory independently of the recent job list. A ready unused
+form is reused until issuance; its record remains discoverable without its task.
+POST /api/courses/{id}/tests/start returns an active/new attempt or a shared durable
+preparation job. The frontend persists explicit Begin intent and automatically
+issues a ready form only on the matching course/lesson. It never opens a background
+preparation without intent. Ready and active tests require no provider lookup.
+The lesson title and Begin action are outside the resizable/collapsible panes.
+
+POST /api/concepts/{id}/preload validates an unlocked introduced anchor and privately
+prepares its test, current chapter material/review and the next chapter material.
+The trusted lesson_prefetch path writes lesson content without setting introduced
+or mastered and does not return teaching. Its scope is bounded to those chapters;
+public study/issuance gates are unchanged. Chapter-review generation may precede
+mastery/introduction, but issuance may not. Requested jobs, current tests/current
+chapter and next-chapter work have descending priority. Cancelled automatic scopes
+are not recreated by completion callbacks.
+
+The job-context pause hook suspends generation between requests/stages during an
+active exam. In-flight requests can complete usage accounting and then wait before
+publishing, avoiding cancellation/rebilling merely to start a cached test. Active
+study and inventory APIs remain locked; queued work resumes after the exam. Cached
+lesson GET records introduction only after public access validation. Preload anchor
+state is backed up with other app state and removed on course purge.
+
+Current behavior and manual checks: [smooth study flow](assessment/smooth-study-flow.md).

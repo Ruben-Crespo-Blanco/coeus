@@ -23,7 +23,7 @@ window.CoeusStudy = (() => {
     }
     if (data.batch.length) $("review-list").append(app.button("Defer remaining review until I return it",async()=>{await app.api(`/api/courses/${app.state.course.id}/review-deferrals`,{method:"PUT",body:{deferred:true}});await reviewQueue();await window.CoeusQuality.loadDashboard(app.state.course.id);}));
     if (data.deferred.length) $("review-list").append(app.button("Return all deferred topics",async()=>{await app.api(`/api/courses/${app.state.course.id}/review-deferrals`,{method:"PUT",body:{deferred:false}});await reviewQueue();await window.CoeusQuality.loadDashboard(app.state.course.id);}));
-    if (!data.total) $("review-list").append(app.element("p", "No review is due. You can revisit any unlocked lesson."));
+    if (!data.total) $("review-list").append(app.element("p", `No review is due.${data.next_review_at ? ` Next recall: ${new Date(data.next_review_at).toLocaleString()}.` : ""} You can revisit any unlocked lesson.`));
     app.state.focusAfter = "review-title";
   }
   function lessonTools(parent) {
@@ -67,6 +67,10 @@ window.CoeusStudy = (() => {
     if (data.highlight) text.append(document.createTextNode(characters.slice(0,data.highlight.start).join("")), app.element("mark", characters.slice(data.highlight.start,data.highlight.end).join("")), document.createTextNode(characters.slice(data.highlight.end).join("")));
     else text.textContent = data.text;
     card.append(text, app.element("p", data.notice, "fine-print"));
+    if (app.state.concept) {
+      const href = `/courses/${encodeURIComponent(app.state.course.id)}/lessons/${encodeURIComponent(app.state.concept)}?source=${encodeURIComponent(data.source_id)}&page=${data.page}`;
+      card.append(window.CoeusPassages.controls(text, {kind:"source",text:data.text,citations:[{source_id:data.source_id,source_title:data.title,page:data.page}],href}));
+    }
     if(reference.quote && app.state.concept)card.append(window.CoeusLibrary.bookmark("source","",reference));
     if (data.url) {
       const url = new URL(data.url);
@@ -97,6 +101,7 @@ window.CoeusStudy = (() => {
     return card;
   }
   async function showEvidence(reference) {
+    window.CoeusPassages.clear("source");
     $("source-content").replaceChildren(await evidenceCard(reference, true));
   }
   async function compare(issue) {
@@ -126,7 +131,9 @@ window.CoeusStudy = (() => {
   }
   async function checkConnection() {
     await app.saveConnection();
-    const result=await app.api("/api/provider-check",{method:"POST"});
+    let result;
+    try {result=await app.api("/api/provider-check",{method:"POST"});window.CoeusSettings.checked(true);}
+    catch(error){window.CoeusSettings.checked(false);throw error;}
     $("usage-summary").textContent=`Connection check passed: ${result.capabilities.join(", ")}. ${result.notice}`;
   }
   function init(options) {

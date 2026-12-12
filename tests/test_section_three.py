@@ -9,13 +9,13 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.src.errors import DomainError
-from backend.src.evidence import quote_span
-from backend.src.memory import MemoryProvider
-from backend.src.models import GapHypothesis, TutorTurn
-from backend.src.providers import HTTPProvider, ProviderConfig
-from backend.src.usage import UsageSettings, save_settings, summary
-from backend.src.work_context import stream
+from backend.errors import DomainError
+from backend.generation.engine import GenerationEngine
+from backend.generation.providers import HTTPProvider, ProviderConfig
+from backend.generation.usage import UsageSettings, save_settings, summary
+from backend.materials import normalize, quote_span
+from backend.runtime import stream
+from backend.schemas import GapHypothesis, TutorTurn
 from tests.conftest import FakeProvider, concept_ids, issue, make_pdf, submission
 from tests.test_sources_and_providers import StructuredReply
 
@@ -224,14 +224,13 @@ def test_uploaded_only_policy_skips_external_research_and_is_part_of_import_iden
 def test_highlight_projects_normalized_unicode_to_original_context(text, quote):
     span = quote_span(text, quote)
     assert span is not None
-    from backend.src.sources import normalize
 
     assert normalize(text[span["start"] : span["end"]]) == normalize(quote)
 
 
 def metered(database, handler, config=None):
     config = config or ProviderConfig("deepseek", "test-model", "PRIVATE_KEY")
-    return MemoryProvider(
+    return GenerationEngine(
         database, HTTPProvider(config, httpx.MockTransport(handler)), "course-owner"
     ), config
 

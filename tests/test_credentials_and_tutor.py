@@ -5,10 +5,10 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.src.credentials import CredentialStore, resolve_provider
-from backend.src.database import Database
-from backend.src.errors import DomainError
-from backend.src.models import TutorTurn
+from backend.database import Database
+from backend.errors import DomainError
+from backend.generation.providers import CredentialStore, resolve_provider
+from backend.schemas import TutorTurn
 from tests.conftest import NoResearch, concept_ids, issue, submission
 
 

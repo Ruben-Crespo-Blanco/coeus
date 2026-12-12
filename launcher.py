@@ -28,7 +28,7 @@ def health(url, timeout=0.15):
 
 
 def find_existing(start, directory):
-    from backend.src.runtime_lock import profile_id
+    from backend.runtime import profile_id
 
     identity = profile_id(directory)
     for port in range(start, min(65535, start + 20) + 1):
@@ -170,7 +170,7 @@ def main(argv=None):
 
     from backend.app import create_app
     from backend.config import Settings
-    from backend.src.runtime_lock import profile_id
+    from backend.runtime import profile_id
 
     url = f"http://127.0.0.1:{port}"
     print(f"Coeus: {url}\nKeep this window open; Ctrl+C stops the local server.")

@@ -8,9 +8,9 @@ from pydantic import BaseModel
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.src.errors import DomainError
-from backend.src.providers import HTTPProvider, ProviderConfig
-from backend.src.sources import extract_pdf, validate_citations
+from backend.errors import DomainError
+from backend.generation.providers import HTTPProvider, ProviderConfig
+from backend.materials import extract_pdf, validate_citations
 from tests.conftest import TEXT, FakeProvider, NoResearch, concept_ids, issue, make_pdf, submission
 
 

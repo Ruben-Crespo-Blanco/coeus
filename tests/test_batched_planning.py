@@ -5,12 +5,18 @@ import json
 
 import pytest
 
-from backend.src.curriculum import create_course
-from backend.src.errors import ContentValidationError, DomainError
-from backend.src.memory import MemoryProvider
-from backend.src.models import CoursePlan
-from backend.src.planning import BATCH_CHARACTERS, PlanningOrder, batches, plan_course
-from backend.src.sources import concept_sources, extract_pdf
+import backend.learning.courses as learning_courses
+from backend.errors import ContentValidationError, DomainError
+from backend.generation.engine import GenerationEngine
+from backend.learning.courses import (
+    BATCH_CHARACTERS,
+    PlanningOrder,
+    batches,
+    create_course,
+    plan_course,
+)
+from backend.materials import concept_sources, extract_pdf
+from backend.schemas import CoursePlan
 from tests.conftest import TEXT, make_pdf
 
 
@@ -96,7 +102,7 @@ def test_hierarchical_ordering_preserves_all_leaves_beyond_old_course_caps():
 def test_failed_order_reuses_saved_leaf_plans_and_rejects_omitted_groups(harness):
     _, app, _ = harness
     planner = Planner()
-    provider = MemoryProvider(app.state.database, planner, "large-retry")
+    provider = GenerationEngine(app.state.database, planner, "large-retry")
     pages = {"1": TEXT * 400, "2": TEXT * 400}
     planner.fail_order = True
     with pytest.raises(DomainError, match="Interrupted ordering"):
@@ -157,14 +163,13 @@ def test_large_import_persists_one_course_and_bounded_source_spans(harness):
 
 
 def test_large_multi_document_reordering_keeps_original_pages_and_spans(harness):
-    from backend.src import imports
 
     _, app, _ = harness
     files = [
         ("one.pdf", make_pdf(TEXT * 400)),
         ("two.pdf", make_pdf((TEXT + " More material.") * 400)),
     ]
-    prepared = imports.preview(app.state.database, app.state.settings, files)
+    prepared = learning_courses.preview_import(app.state.database, app.state.settings, files)
     with app.state.database.connect() as connection:
         stored = json.loads(
             connection.execute(
@@ -172,7 +177,7 @@ def test_large_multi_document_reordering_keeps_original_pages_and_spans(harness)
             ).fetchone()[0]
         )
     identifier = asyncio.run(
-        imports.create(
+        learning_courses.create_from_import(
             app.state.database, app.state.settings, lambda: Planner(), stored, "One complete course"
         )
     )

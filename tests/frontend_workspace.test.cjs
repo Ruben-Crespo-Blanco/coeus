@@ -16,8 +16,12 @@ class Element {
   get elements() {return this.children.flatMap(child => [child, ...(child.elements || [])]);}
   get value() {return this._value;}
   set value(value) {this._value = this.tag === "select" && !this.children.some(child => child.value === value) ? "" : value;}
-  append(...children) {this.children.push(...children); if (this.tag === "select" && !this._value) this._value = this.children[0]?.value || "";}
-  replaceChildren(...children) {this.children = []; this._value = this.tag === "select" ? "" : this._value; this.append(...children);}
+  append(...children) {for(const child of children){if(child.parentElement){const index=child.parentElement.children.indexOf(child);if(index>=0)child.parentElement.children.splice(index,1);}this.children.push(child);child.parentElement=this;} if (this.tag === "select" && !this._value) this._value = this.children[0]?.value || "";}
+  insertBefore(child, reference) {
+    if(child.parentElement){const index=child.parentElement.children.indexOf(child);if(index>=0)child.parentElement.children.splice(index,1);}
+    const index=this.children.indexOf(reference);this.children.splice(index<0?this.children.length:index,0,child);child.parentElement=this;return child;
+  }
+  replaceChildren(...children) {for(const child of this.children)child.parentElement=null;this.children = []; this._value = this.tag === "select" ? "" : this._value; this.append(...children);}
   setAttribute(name, value) {this[name] = value;}
   addEventListener(name, callback) {(this.listeners[name] ||= []).push(callback);}
   emit(name, overrides = {}) {for (const callback of this.listeners[name] || []) callback({target: this, preventDefault() {}, ...overrides});}
@@ -27,6 +31,7 @@ class Element {
   close() {const wasOpen = this.open; this.open = false; if (wasOpen) this.emit("close");}
   focus() {this.focusCount = (this.focusCount || 0) + 1; if (this.ownerDocument) this.ownerDocument.activeElement = this;}
   scrollIntoView() {}
+  getBoundingClientRect() {return {width:this.layoutWidth||900,left:0,top:0,height:500};}
 }
 
 class TestFormData {
@@ -54,7 +59,7 @@ function workspace(storage = new Map(), active = null) {
   const document = {getElementById: id => {const find = node => node.id === id ? node : (node.children || []).map(find).find(Boolean); const found = fields.get(id) || [...fields.values()].map(find).find(Boolean); assert.ok(found, `Missing UI element: ${id}`); return found;},
     createElementNS: (namespace,tag) => {const node=new Element(tag);node.ownerDocument=document;return node;},
     createElement: tag => {const node = new Element(tag); node.ownerDocument = document; return node;}, createTextNode: text => ({textContent: text}), querySelector: selector => {assert.equal(selector, "main"); return main;}, documentElement: new Element("html"), body: new Element("body")};
-  for (const field of fields.values()) field.ownerDocument = document;
+  for (const [id,field] of fields) {field.id=id;field.ownerDocument = document;}
   document.activeElement = document.body;
   const requests = [];
   const requestBodies = new Map();
@@ -65,6 +70,9 @@ function workspace(storage = new Map(), active = null) {
     "/api/courses": [], "/api/memory": {courses: 1, chapters: 1, units: 1, lessons: 1, questions: 2},
     "/api/active-exam": active,
     "/api/courses/course": {id: "course", plan, progress: {lesson: {unlocked: true, mastered: false}}},
+    "/api/courses/course/assessments": {tests:[],preparing:[],lessons:[]},
+    "/api/concepts/lesson/preload": {scheduled:[]},
+    "/api/courses/course/tests/start": {job:{id:"fresh",kind:"exam",owner_id:"course",status:"queued",result:null}},
     "/api/courses/course/dashboard": {next: {title: "Forces", reason: "The first unpassed objective."}, assessment_policy: {threshold: .8, scoring: "Exact-set scoring.", short_checks: "Short tests may require every answer."}, items: []},
     "/api/exams/exam/submit": {passed: true, score: 1, feedback: []},
     "/api/session": null, "/api/jobs": [],
@@ -80,6 +88,7 @@ function workspace(storage = new Map(), active = null) {
     "/api/concepts/lesson/conversation": {context: {course: "Mechanics", course_id: "course", chapter: "Foundations", unit: "Motion"}, tutor_state: {}, messages: []}
   };
   const window = {addEventListener() {}, matchMedia: () => ({matches: false, addEventListener() {}}), location: {pathname: "/", search: "", assign() {}}};
+  window.history = {replaceState: (_state, _unused, url) => {window.location.pathname = url;}};
   const context = vm.createContext({document, window, localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)}, console, URLSearchParams, URL, FormData: TestFormData, crypto: {randomUUID}, confirm: () => false,
     setTimeout, clearTimeout, setInterval: () => 0,
     fetch: async (path, options = {}) => {requests.push(path); if (typeof options.body === "string") requestBodies.set(path,JSON.parse(options.body)); assert.ok(path in responses, `Unexpected request: ${path}`); if (options.method === "POST" && path.endsWith("/draft")) responses[path] = JSON.parse(options.body); if(typeof responses[path] === "function")return responses[path](options); return {status: 200, ok: true, json: async () => responses[path]};}});
@@ -91,6 +100,12 @@ function workspace(storage = new Map(), active = null) {
   vm.runInContext(fs.readFileSync("backend/static/library.js", "utf8"), context);
   vm.runInContext(fs.readFileSync("backend/static/reference.js", "utf8"), context);
   vm.runInContext(fs.readFileSync("backend/static/course-notebook.js", "utf8"), context);
+  vm.runInContext(fs.readFileSync("backend/static/layout.js", "utf8"), context);
+  vm.runInContext(fs.readFileSync("backend/static/navigation.js", "utf8"), context);
+  vm.runInContext(fs.readFileSync("backend/static/assessments.js", "utf8"), context);
+  vm.runInContext(fs.readFileSync("backend/static/passages.js", "utf8"), context);
+  vm.runInContext(fs.readFileSync("backend/static/conversation.js", "utf8"), context);
+  for(const name of ["test-interface","activity","settings","reading"]) vm.runInContext(fs.readFileSync(`backend/static/${name}.js`,"utf8"),context);
   return {context, fields, storage, document, requests, requestBodies, responses, window, ui: window.CoeusWorkspace};
 }
 
@@ -168,6 +183,7 @@ test("submitting a resumed test restores study and keeps the result visible", as
   function choose(node) {if (node.type === "checkbox") node.checked = true; for (const child of node.children || []) choose(child);}
   choose(form);
   form.emit("submit");
+  harness.fields.get("test-confirm-submit").emit("click");
   for (let count = 0; count < 30 && vm.runInContext("state.busy", harness.context); count++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(harness.fields.get("status").textContent, "");
   assert.equal(harness.ui.isExamMode(), false);
@@ -243,7 +259,7 @@ test("the open course owns a collapsible sidebar outline with the current lesson
   harness.responses["/api/courses"] = [{id:"course",title:"Mechanics"}];
   await boot(harness);
   const group = harness.fields.get("courses").firstElementChild;
-  assert.equal(group.className, "current-course");
+  assert.ok(group.className.includes("current-course"));
   assert.equal(group.lastElementChild, harness.fields.get("outline"));
   assert.equal(harness.fields.get("outline").open, true);
   const chapter = harness.fields.get("plan").firstElementChild;
@@ -547,13 +563,635 @@ test("starting a test flushes course writing before locking the notebook", async
   const harness=workspace();harness.window.location.pathname="/courses/course/lessons/lesson";
   harness.responses["/api/courses/course/notebook"]=options=>jsonResponse(options.method==="PUT"
     ?{...JSON.parse(options.body),revision:1}:{body:"",revision:0});
-  harness.responses["/api/courses/course/exams"]={id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",threshold:.8,instructions:"Test",questions:[]};
+  harness.responses["/api/courses/course/tests/start"]={attempt:{id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",threshold:.8,instructions:"Test",questions:[]}};
   await boot(harness);await openCourseNotebook(harness);
   harness.fields.get("course-notebook-body").value="Save before testing";
   harness.fields.get("course-notebook-body").emit("input");
-  await vm.runInContext('startExam("concept","lesson")',harness.context);
+  await vm.runInContext('startExam("concept","lesson","bank_practice")',harness.context);
   assert.equal(harness.requestBodies.get("/api/courses/course/notebook").body,"Save before testing");
-  assert.ok(harness.requests.lastIndexOf("/api/courses/course/notebook")<harness.requests.indexOf("/api/courses/course/exams"));
+  assert.ok(harness.requests.lastIndexOf("/api/courses/course/notebook")<harness.requests.indexOf("/api/courses/course/tests/start"));
   assert.equal(harness.fields.get("course-notebook-window").hidden,true);
   assert.equal(harness.fields.get("toggle-notebook").disabled,true);
+});
+
+
+test("pane sizing and DOM order persist with a personal layout per course", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";h.fields.get("study-grid").layoutWidth=1400;
+  await boot(h);
+  h.ui.openPane("reference");h.ui.openPane("notebook");
+  await vm.runInContext('window.CoeusLayout.resize("content","chat",500); window.CoeusLayout.move("notebook","content")',h.context);
+  const paneIds=["content-window","chat-window","reference-window","course-notebook-window"];
+  const ordered=h.fields.get("study-grid").children.filter(n=>paneIds.includes(n.id)).map(n=>n.id);
+  assert.deepEqual(ordered,["course-notebook-window","content-window","chat-window","reference-window"]);
+  for(const id of paneIds)assert.ok(parseFloat(h.fields.get(id).style.flexBasis)>=300);
+  assert.ok(Math.abs(paneIds.reduce((sum,id)=>sum+parseFloat(h.fields.get(id).style.flexBasis),0)+48-1400)<.01);
+  h.fields.get("layout-save").emit("click");
+  const saved=JSON.parse(h.storage.get("coeus.layout.course"));
+  h.fields.get("layout-reset").emit("click");
+  assert.equal(h.fields.get("reference-window").hidden,true);
+  h.fields.get("layout-personal").emit("click");
+  assert.equal(h.fields.get("reference-window").hidden,false);
+  const reload=workspace(h.storage);reload.window.location.pathname="/courses/course";
+  await boot(reload);
+  const restored=vm.runInContext('JSON.stringify(window.CoeusLayout.current)',reload.context);
+  assert.equal(restored,JSON.stringify(saved.personal));
+});
+
+test("focus view restores panes without moving content and yields to test isolation", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.ui.openPane("reference");
+  h.fields.get("source-content").append(new Element("iframe"));
+  const source=h.fields.get("source-content").firstElementChild;
+  const before=vm.runInContext('JSON.stringify(window.CoeusLayout.current)',h.context);
+  await vm.runInContext('window.CoeusLayout.focusPane("reference")',h.context);
+  assert.equal(h.fields.get("content-window").hidden,true);
+  assert.equal(h.fields.get("toggle-content")["aria-expanded"],"false");
+  assert.equal(h.fields.get("reference-window").hidden,false);
+  assert.equal(h.fields.get("restore-workspace").hidden,false);
+  assert.equal(h.document.body.dataset.focusPane,"reference");
+  h.fields.get("layout-save").emit("click");
+  assert.deepEqual(JSON.parse(h.storage.get("coeus.layout.course")).personal,JSON.parse(before));
+  h.fields.get("restore-workspace").emit("click");
+  assert.equal(h.fields.get("source-content").firstElementChild,source);
+  assert.equal(vm.runInContext('JSON.stringify(window.CoeusLayout.current)',h.context),before);
+  await vm.runInContext('window.CoeusLayout.focusPane("content")',h.context);
+  h.ui.setExamMode(true);
+  await vm.runInContext('window.CoeusLayout.showPreset("sources");window.CoeusLayout.focusPane("reference");window.CoeusLayout.move("reference","content")',h.context);
+  assert.equal(h.fields.get("workspace-layout-tools").hidden,true);
+  for(const id of ["content-window","chat-window","reference-window","course-notebook-window"])assert.equal(h.fields.get(id).hidden,true);
+  assert.equal(h.fields.get("source-content").children.length,0);
+  h.ui.setExamMode(false);
+  assert.equal(vm.runInContext('JSON.stringify(window.CoeusLayout.current)',h.context),before);
+});
+
+test("divider pointer and keyboard resizing stay bounded and stack on narrow screens", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";await boot(h);
+  const separator=h.fields.get("study-grid").children.find(n=>n.className==="pane-divider"&&!n.hidden);
+  assert.ok(separator);
+  const original=parseFloat(h.fields.get("content-window").style.flexBasis);
+  separator.emit("pointerdown",{clientX:400,pointerId:1});
+  separator.emit("pointermove",{clientX:450,pointerId:1});
+  separator.emit("pointerup",{pointerId:1});
+  assert.ok(parseFloat(h.fields.get("content-window").style.flexBasis)>original);
+  separator.emit("keydown",{key:"End"});
+  assert.ok(parseFloat(h.fields.get("chat-window").style.flexBasis)>=300);
+  separator.emit("keydown",{key:"Home"});
+  assert.ok(parseFloat(h.fields.get("content-window").style.flexBasis)>=300);
+  h.fields.get("study-grid").layoutWidth=260;h.ui.refreshPanes(false);
+  assert.equal(parseFloat(h.fields.get("content-window").style.flexBasis),260);
+  assert.equal(separator.hidden,true);
+});
+
+test("workspace presets do not request generation and course layouts stay independent", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";await boot(h);
+  await vm.runInContext('window.CoeusLayout.showPreset("sources")',h.context);
+  const first=vm.runInContext('JSON.stringify(window.CoeusLayout.current)',h.context);
+  h.responses["/api/courses/other"]={...h.responses["/api/courses/course"],id:"other"};
+  h.responses["/api/courses/other/dashboard"]=h.responses["/api/courses/course/dashboard"];
+  await vm.runInContext('loadCourse("other");',h.context);
+  h.fields.get("layout-reset").emit("click");
+  assert.equal(h.fields.get("reference-window").hidden,true);
+  await vm.runInContext('loadCourse("course");',h.context);
+  assert.equal(vm.runInContext('JSON.stringify(window.CoeusLayout.current)',h.context),first);
+  assert.equal(h.requests.some(path=>path.startsWith("/api/jobs/")),false);
+});
+
+function addLockedLesson(h) {
+  const course=h.responses["/api/courses/course"];
+  course.plan=JSON.parse(JSON.stringify(course.plan));
+  course.plan.chapters[0].units[0].concepts.push({id:"future",title:"Future topic",objective:"PRIVATE OBJECTIVE"});
+  course.progress={lesson:{unlocked:true,mastered:false},future:{unlocked:false,mastered:false}};
+}
+
+test("outline filtering and next navigation disclose titles without opening locked lessons", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";addLockedLesson(h);await boot(h);
+  const next=descendants(h.fields.get("lesson-neighbors")).find(n=>n.textContent==="Next lesson");
+  assert.equal(next.disabled,true);
+  assert.match(h.fields.get("lesson-navigation-status").textContent,/Pass the preceding/);
+  h.fields.get("outline-query").value="Future";h.fields.get("outline-query").emit("input");
+  const rows=descendants(h.fields.get("plan")).filter(n=>n.className==="concept");
+  assert.equal(rows[0].hidden,true);assert.equal(rows[1].hidden,false);
+  assert.equal(rows[1].firstElementChild.href,undefined);
+  assert.equal(rows[1].firstElementChild.title,undefined);
+  h.fields.get("outline-current").emit("click");
+  assert.equal(h.fields.get("outline-query").value,"");
+  assert.equal(rows[0].hidden,false);
+  assert.equal(h.requests.some(path=>path.includes("/concepts/future")||path.includes("/lessons/future")),false);
+});
+
+test("outline collapse and sidebar position persist independently of filtering", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.fields.get("outline-collapse").emit("click");
+  h.fields.get("courses").scrollTop=175;h.fields.get("courses").emit("scroll");
+  h.fields.get("outline-query").value="Forces";h.fields.get("outline-query").emit("input");
+  assert.equal(h.fields.get("plan").firstElementChild.open,true);
+  h.fields.get("outline-clear").emit("click");
+  assert.equal(h.fields.get("plan").firstElementChild.open,false);
+  const reload=workspace(h.storage);reload.window.location.pathname="/courses/course/lessons/lesson";await boot(reload);
+  assert.equal(reload.fields.get("plan").firstElementChild.open,false);
+  assert.equal(reload.fields.get("courses").scrollTop,175);
+  reload.fields.get("outline-current").emit("click");
+  assert.equal(reload.fields.get("plan").firstElementChild.open,true);
+});
+
+test("library search keeps the active outline, while pins and sorting survive reload", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";
+  h.responses["/api/courses"]=[{id:"course",title:"Mechanics",created_at:"2026-01-01"},...Array.from({length:20},(_,i)=>({id:`c${i}`,title:`Course ${String(i).padStart(2,"0")}`,created_at:`2026-02-${String(i+1).padStart(2,"0")}`}))];
+  await boot(h);
+  h.fields.get("library-query").value="No such course";h.fields.get("library-query").emit("input");
+  assert.equal(h.fields.get("courses").firstElementChild.dataset.courseId,"course");
+  assert.equal(h.fields.get("courses").firstElementChild.lastElementChild,h.fields.get("outline"));
+  assert.match(h.fields.get("library-results").textContent,/0 matching.*kept visible/);
+  h.fields.get("library-clear").emit("click");
+  const target=h.fields.get("courses").children.find(n=>n.dataset.courseId==="c19");
+  target.children.find(n=>n.textContent==="Pin").emit("click");
+  h.fields.get("library-sort").value="title";h.fields.get("library-sort").emit("change");
+  assert.equal(h.fields.get("courses").firstElementChild.dataset.courseId,"c19");
+  const reload=workspace(h.storage);reload.window.location.pathname="/courses/course";reload.responses["/api/courses"]=h.responses["/api/courses"];await boot(reload);
+  assert.equal(reload.fields.get("library-sort").value,"title");
+  assert.equal(reload.fields.get("courses").firstElementChild.dataset.courseId,"c19");
+  assert.match(descendants(reload.fields.get("courses")).find(n=>n.className==="course-recency"&&n.textContent.startsWith("Last opened" )).textContent,/Last opened/);
+});
+
+
+test("pane order buttons move between open neighbours rather than hidden panes", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";await boot(h);
+  await vm.runInContext('window.CoeusLayout.showPreset("sources")',h.context);
+  const earlier=descendants(h.fields.get("pane-actions-reference")).find(n=>n.textContent==="Move earlier");
+  assert.equal(earlier.disabled,false);earlier.emit("click");
+  const current=JSON.parse(vm.runInContext('JSON.stringify(window.CoeusLayout.current)',h.context));
+  assert.ok(current.order.indexOf("reference")<current.order.indexOf("content"));
+  assert.equal(h.fields.get("chat-window").hidden,true);
+});
+
+
+// Model the connected DOM for the movable outline. The generic harness keeps ID
+// references independently, which previously masked detached-element lookups.
+function trackConnectedOutline(h) {
+  const ids=["outline","plan","outline-query","outline-current","outline-expand","outline-collapse","outline-clear","outline-results"];
+  const outline=h.fields.get("outline");
+  h.fields.get("outline-home").append(outline);
+  for(const id of ids.filter(id=>id!=="outline"))outline.append(h.fields.get(id));
+  const lookup=h.document.getElementById;
+  h.document.getElementById=id=>{
+    if(!ids.includes(id))return lookup(id);
+    const node=h.fields.get(id);
+    let ancestor=node;
+    while(ancestor){
+      if(ancestor===h.fields.get("courses")||ancestor===h.fields.get("outline-home"))return node;
+      ancestor=ancestor.parentElement;
+    }
+    return null;
+  };
+}
+
+test("existing course navigation survives repeated library rebuilds with a connected outline", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";
+  h.responses["/api/courses"]=[{id:"course",title:"Mechanics"}];
+  h.responses["/api/courses/course/next"]={type:"lesson",concept_id:"lesson",title:"Forces"};
+  trackConnectedOutline(h);
+  let destination;h.window.location.assign=url=>{destination=url;};
+  await boot(h);
+  assert.equal(h.fields.get("status").textContent,"");
+  for(let i=0;i<3;i++)await vm.runInContext("listCourses();",h.context);
+  await vm.runInContext("loadCourse();",h.context);
+  assert.equal(h.document.getElementById("outline"),h.fields.get("outline"));
+  assert.equal(h.document.getElementById("plan"),h.fields.get("plan"));
+  assert.equal(h.fields.get("courses").firstElementChild.lastElementChild,h.fields.get("outline"));
+  h.fields.get("next-button").emit("click");await settle();
+  assert.equal(h.fields.get("status").textContent,"");
+  assert.equal(destination,"/courses/course/lessons/lesson");
+  h.responses["/api/courses/course/next"]={type:"recall",concept_id:"lesson",title:"Forces"};
+  h.ui.openPane("notebook");
+  h.fields.get("toggle-content").emit("click");
+  assert.equal(h.fields.get("content-window").hidden,true);
+  h.fields.get("next-button").emit("click");await settle();
+  assert.equal(destination,"/courses/course/lessons/lesson?activity=recall");
+  assert.equal(h.fields.get("content-window").hidden,false);
+  assert.equal(JSON.parse(h.storage.get("coeus.layout.course")).current.open.content,true);
+});
+
+test("the live outline remains connected through empty and filtered library renders", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/courses"]=[{id:"course",title:"Mechanics"}];
+  trackConnectedOutline(h);await boot(h);
+  h.responses["/api/courses"]=[];await vm.runInContext("listCourses()",h.context);
+  assert.equal(h.document.getElementById("outline").parentElement,h.fields.get("outline-home"));
+  h.responses["/api/courses"]=[{id:"course",title:"Mechanics"}];
+  await vm.runInContext("listCourses()",h.context);
+  h.fields.get("library-query").value="Other material";h.fields.get("library-query").emit("input");
+  assert.equal(h.document.getElementById("outline"),h.fields.get("outline"));
+  assert.equal(h.fields.get("status").textContent,"");
+  assert.ok(h.fields.get("plan").children.length);
+});
+
+
+test("saved tutor replies retry a failed refresh and ignore late draft events", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  const running={id:"draft-job",kind:"tutor",owner_id:"lesson",status:"running",stage:"Writing",provisional_text:"Draft only"};
+  h.responses["/api/jobs"]=[running];
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);await settle();
+  assert.equal(h.fields.get("tutor-live").hidden,false);
+  const original=h.responses["/api/concepts/lesson/conversation"];
+  h.responses["/api/concepts/lesson/conversation"]=()=>jsonResponse({detail:"Temporary refresh failure"},503);
+  h.responses["/api/jobs"]=[{...running,status:"succeeded",stage:"Complete"}];
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);await settle();
+  h.responses["/api/concepts/lesson/conversation"]={...original,messages:[{id:2,role:"assistant",status:"saved",content:{text:"Final saved answer",citations:[],issues:[]}}]};
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);await settle();
+  assert.ok(descendants(h.fields.get("conversation")).some(n=>n.textContent==="Final saved answer"));
+  assert.equal(h.fields.get("tutor-live").hidden,true);
+  h.responses["/api/jobs"]=[running];
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);await settle();
+  assert.equal(h.fields.get("tutor-live").hidden,true);
+});
+
+test("relationship illustrations keep long labels and named links legible as wrapping cards", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/concepts/lesson/lesson"].lesson.sections=[{title:"Explanation",text:"Read",citations:[]}];
+  const long="A long scientific concept label that must not be clipped inside a tiny SVG rectangle";
+  h.responses["/api/concepts/lesson/visuals"]=[{id:"diagram",spec:{kind:"diagram",section_index:0,title:"Relationships",alternative:"A named relationship",purpose:"Show the connection",reading_guide:"Follow the named link",nodes:[{id:"a",label:long},{id:"b",label:"Second concept"}],edges:[{source:"a",target:"b",label:"produces"}],caption:{text:"Supported explanation",citations:[]}}}];
+  await boot(h);
+  const nodes=descendants(h.document.getElementById("section-visuals-0"));
+  assert.ok(nodes.some(n=>n.tag==="h4"&&n.textContent===long));
+  assert.ok(nodes.some(n=>n.className==="relationship-label"&&n.textContent==="produces"));
+  assert.ok(nodes.some(n=>n.textContent.includes("How to read this:")));
+});
+
+test("external tutor lookup is explicit and outside evidence is labelled", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.responses["/api/jobs/tutor/lesson"]={id:"online-job",kind:"tutor",owner_id:"lesson",status:"queued"};
+  h.fields.get("tutor-web-search").checked=true;h.fields.get("tutor-web-search").emit("change");
+  h.fields.get("tutor-web-query").value="presolar grain origins";
+  h.fields.get("message").value="Find outside evidence";
+  h.fields.get("tutor-form").emit("submit");await settle();
+  assert.equal(h.requestBodies.get("/api/jobs/tutor/lesson").web_search,true);
+  assert.equal(h.requestBodies.get("/api/jobs/tutor/lesson").search_query,"presolar grain origins");
+  const original=h.responses["/api/concepts/lesson/conversation"];
+  h.responses["/api/concepts/lesson/conversation"]={...original,messages:[{id:3,role:"assistant",status:"saved",content:{text:"A supported answer",citations:[],issues:[],research:{requested:true,status:"found",sources:[{title:"Outside source",url:"https://example.org/study"}]}}}]};
+  await vm.runInContext("restoreConversation()",h.context);
+  assert.ok(descendants(h.fields.get("conversation")).some(n=>n.className==="external-reference-notice"&&n.textContent.includes("not uploaded course content")));
+});
+
+
+test("begin test queues preparation and opens automatically without a second click", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.responses["/api/courses/course/tests/start"]={job:{id:"fresh",status:"queued"}};
+  h.responses["/api/courses/course/assessments"]={tests:[],preparing:[{id:"fresh",scope:"concept",scope_id:"lesson",status:"queued"}],lessons:[]};
+  await vm.runInContext('startExam("concept","lesson")',h.context);await settle();
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),false);
+  assert.equal(h.fields.get("jobs-panel").hidden,true);
+  assert.equal(h.fields.get("test-button").disabled,true);
+  assert.ok(h.fields.get("test-preparation-status").textContent.includes("automatically"));
+  h.responses["/api/courses/course/assessments"]={tests:[{preparation_id:"fresh",scope:"concept",scope_id:"lesson",purpose:"practice",state:"ready",start_allowed:true,title:"Forces"}],preparing:[],lessons:[]};
+  h.responses["/api/courses/course/tests/start"]={attempt:{id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",threshold:.8,instructions:"Test",questions:[]}};
+  await h.window.CoeusAssessments.refresh();await settle();
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),true);
+  assert.equal(h.requestBodies.get("/api/courses/course/tests/start").preparation_id,"fresh");
+});
+
+test("a previously ready test is visible and begins with one action", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/courses/course/assessments"]={tests:[{preparation_id:"old-ready",scope:"concept",scope_id:"lesson",purpose:"practice",state:"ready",start_allowed:true,title:"Forces"}],preparing:[],lessons:[{title:"Acceleration",state:"prepared",unlocked:false}]};
+  h.responses["/api/courses/course/tests/start"]={attempt:{id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",threshold:.8,instructions:"Test",questions:[]}};
+  await boot(h);
+  assert.ok(h.fields.get("test-preparation-status").textContent.includes("Test ready"));
+  assert.ok(descendants(h.fields.get("prepared-tests-list")).some(n=>n.textContent.includes("generated")));
+  h.fields.get("test-button").emit("click");await settle();
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),true);
+  assert.equal(h.requests.filter(path=>path==="/api/courses/course/tests/start").length,1);
+  assert.equal(h.fields.get("assessment-toolbar").hidden,true);
+});
+
+test("question bank opens historical practice with explicit neutral feedback", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/courses/course/question-bank"]={count:4,concepts:[{concept_id:"lesson",title:"Forces",count:4}]};
+  h.responses["/api/courses/course/tests/start"]={attempt:{id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",purpose:"bank_practice",bank_practice:true,threshold:.8,instructions:"Exact-set scoring",questions:[]}};
+  await boot(h);await vm.runInContext('openQuestionBank()',h.context);
+  const practice=descendants(h.fields.get("result-panel")).find(n=>n.tag==="button"&&n.textContent==="Practice this lesson");
+  assert.ok(practice);practice.emit("click");await settle();
+  assert.equal(h.requestBodies.get("/api/courses/course/tests/start").purpose,"bank_practice");
+  assert.ok(h.fields.get("exam-instructions").textContent.includes("previously seen"));
+  await vm.runInContext('renderResult({bank_practice:true,passed:true,score:1,feedback:[]},document.getElementById("result-panel"))',h.context);
+  const text=descendants(h.fields.get("result-panel")).map(n=>n.textContent).join(" ");
+  assert.ok(text.includes("Practice complete"));assert.ok(text.includes("were not changed"));
+  assert.equal(text.includes("have been updated"),false);
+});
+
+
+test("recovering generation stays active and minimized without exposing model errors", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.responses["/api/jobs"]=[{id:"recover",kind:"exam",owner_id:"course",status:"retrying",stage:"Preparing and checking your material again automatically. You can keep studying.",error:null,recovery:{attempts:2,reason:"content",retry_at:"2026-12-11T12:00:00Z"}}];
+  h.responses["/api/courses/course/assessments"]={tests:[],preparing:[{...h.responses["/api/jobs"][0],scope:"concept",scope_id:"lesson"}],lessons:[]};
+  await h.window.CoeusRecovery.loadJobs();await settle();
+  assert.ok(h.fields.get("show-jobs").textContent.includes("1 active"));
+  assert.equal(h.fields.get("show-jobs").textContent.includes("need attention"),false);
+  assert.equal(h.fields.get("jobs-panel").hidden,true);
+  const nodes=descendants(h.fields.get("jobs-list"));
+  assert.ok(nodes.some(n=>n.tag==="button"&&n.textContent==="Cancel"));
+  assert.equal(nodes.some(n=>n.textContent==="Resume unfinished stage"),false);
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),false);
+  assert.ok(h.fields.get("test-preparation-status").textContent.includes("automatically"));
+});
+
+test("access blocks give an actionable message with developer diagnostics only on request", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.responses["/api/jobs"]=[{id:"blocked",kind:"exam",owner_id:"course",status:"blocked",stage:"Waiting for your usage allowance",error:"Review Usage and limits, then continue the saved task.",recovery:{attempts:1,reason:"usage",retry_at:null}}];
+  h.responses["/api/jobs/blocked/diagnostics"]={last_error:"Private q1: novel_scenario"};
+  await h.window.CoeusRecovery.loadJobs();await settle();
+  const nodes=descendants(h.fields.get("jobs-list"));
+  assert.ok(nodes.some(n=>n.tag==="button"&&n.textContent==="Continue saved preparation"));
+  assert.equal(h.requests.includes("/api/jobs/blocked/diagnostics"),false);
+  assert.equal(nodes.some(n=>n.textContent.includes("novel_scenario")),false);
+  const details=nodes.find(n=>n.tag==="details"&&n.children.some(child=>child.textContent==="Development diagnostics"));
+  details.open=true;details.emit("toggle");await settle();
+  assert.ok(h.requests.includes("/api/jobs/blocked/diagnostics"));
+});
+
+test("a recovered job advances after a blocked state and ignores stale failure snapshots", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  const job={id:"recover",kind:"exam",owner_id:"course",status:"blocked",stage:"Waiting for usage",error:"Review usage",updated_at:"2026-12-11T10:00:00Z",recovery:{attempts:1,reason:"usage"}};
+  h.responses["/api/jobs"]=[job];await h.window.CoeusRecovery.loadJobs();await settle();
+  const running={...job,status:"retrying",stage:"Continuing automatically",error:null,updated_at:"2026-12-11T10:01:00Z"};
+  h.responses["/api/courses/course/assessments"]={tests:[],preparing:[{...running,scope:"concept",scope_id:"lesson"}],lessons:[]};
+  h.responses["/api/jobs"]=[running];await h.window.CoeusRecovery.loadJobs();await settle();
+  h.responses["/api/jobs"]=[job];await h.window.CoeusRecovery.loadJobs();await settle();
+  assert.ok(h.fields.get("test-preparation-status").textContent.includes("Continuing automatically"));
+  h.responses["/api/jobs"]=[{...job,status:"succeeded",stage:"Complete",error:null,updated_at:"2026-12-11T10:02:00Z",result:{preparation_id:"recover",course_id:"course",scope:"concept",scope_id:"lesson",purpose:"practice",consumed:false}}];
+  await h.window.CoeusRecovery.loadJobs();await settle();
+  h.responses["/api/courses/course/assessments"]={tests:[{preparation_id:"recover",title:"Forces",scope:"concept",scope_id:"lesson",purpose:"practice",state:"ready",start_allowed:true}],preparing:[],lessons:[]};
+  await h.window.CoeusAssessments.refresh();
+  assert.ok(h.fields.get("test-preparation-status").textContent.includes("Test ready"));
+});
+
+
+test("pending begin-test intent survives reload and opens the ready test automatically", async () => {
+  const storage=new Map([["coeus.test-start.course",JSON.stringify({request:{scope:"concept",scope_id:"lesson",purpose:"practice"},lesson:"lesson",job:"fresh"})]]);
+  const h=workspace(storage);h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/courses/course/assessments"]={tests:[{preparation_id:"fresh",scope:"concept",scope_id:"lesson",purpose:"practice",state:"ready",start_allowed:true,title:"Forces"}],preparing:[],lessons:[]};
+  h.responses["/api/courses/course/tests/start"]={attempt:{id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",threshold:.8,instructions:"Test",questions:[]}};
+  await boot(h);await h.window.CoeusAssessments.refresh();await settle();
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),true);
+  assert.equal(storage.has("coeus.test-start.course"),false);
+});
+
+test("background preloading runs on lesson open but never begins an unrequested test", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/courses/course/assessments"]={tests:[{preparation_id:"ready",scope:"concept",scope_id:"lesson",purpose:"practice",state:"ready",start_allowed:true,title:"Forces"}],preparing:[],lessons:[]};
+  await boot(h);await h.window.CoeusAssessments.refresh();await settle();
+  assert.equal(h.requests.filter(path=>path==="/api/concepts/lesson/preload").length,1);
+  assert.equal(h.requests.includes("/api/courses/course/tests/start"),false);
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),false);
+});
+
+test("keep studying withdraws auto-start while retaining the prepared test", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";await boot(h);
+  h.responses["/api/courses/course/tests/start"]={job:{id:"fresh",status:"queued"}};
+  h.responses["/api/courses/course/assessments"]={tests:[],preparing:[{id:"fresh",scope:"concept",scope_id:"lesson",status:"queued"}],lessons:[]};
+  await vm.runInContext('startExam("concept","lesson")',h.context);
+  h.fields.get("cancel-test-start").emit("click");await settle();
+  h.responses["/api/courses/course/assessments"]={tests:[{preparation_id:"fresh",scope:"concept",scope_id:"lesson",purpose:"practice",state:"ready",start_allowed:true,title:"Forces"}],preparing:[],lessons:[]};
+  await h.window.CoeusAssessments.refresh();await settle();
+  assert.equal(h.window.CoeusWorkspace.isExamMode(),false);
+  assert.equal(h.fields.get("test-button").disabled,false);
+  assert.ok(h.fields.get("test-preparation-status").textContent.includes("Test ready"));
+});
+
+test("begin-test controls are outside the collapsible editable panes beneath the current title", () => {
+  const html=fs.readFileSync("backend/static/index.html","utf8");
+  const toolbar=html.indexOf('id="assessment-toolbar"'), title=html.indexOf('id="lesson-title"'), begin=html.indexOf('id="test-button"'), grid=html.indexOf('id="study-grid"');
+  assert.ok(toolbar<title&&title<begin&&begin<grid);
+  const h=workspace();h.ui.openPane("notebook");
+  h.fields.get("assessment-toolbar").hidden=false;
+  h.fields.get("content-window").open=false;h.ui.refreshPanes();
+  assert.equal(h.fields.get("assessment-toolbar").hidden,false);
+});
+
+
+test("an older running server gives an update instruction instead of a raw missing-route error", async () => {
+  const h=workspace();await boot(h);
+  h.responses["/api/courses/course/assessments"]=()=>({status:404,ok:false,json:async()=>({detail:"Not Found"})});
+  await assert.rejects(vm.runInContext('api("/api/courses/course/assessments")',h.context),/Restart Coeus/);
+});
+
+
+test("delayed remediation preserves submitted feedback and the reader's place", async () => {
+  for (const resumed of [false, true]) {
+  const active = {id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",purpose:"practice",threshold:.8,instructions:"Choose",questions:[{id:"q1",prompt:"Question",options:[{id:"A",text:"Choice"}]}]};
+  const h=workspace(new Map(),resumed ? active : null);
+  if (!resumed) h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/exams/exam/submit"]={passed:false,score:.5,feedback:[]};
+  h.responses["/api/jobs/lessons/lesson"]={id:"remediation",kind:"lesson",owner_id:"lesson",status:"queued"};
+  await boot(h);
+  h.responses["/api/concepts/lesson/lesson"].needs_generation=true;
+  if (!resumed) {h.context.pendingAttempt=active;await vm.runInContext("renderExam(pendingAttempt)",h.context);}
+  descendants(h.fields.get("questions")).find(node=>node.type==="checkbox").checked=true;
+  h.fields.get("exam-form").emit("submit");h.fields.get("test-confirm-submit").emit("click");await settle();
+  assert.equal(h.fields.get("result-panel").hidden,false);
+  h.fields.get("reading-scroll").scrollTop=260;
+  h.responses["/api/concepts/lesson/lesson"].needs_generation=false;
+  h.responses["/api/concepts/lesson/lesson"].lesson.remediation={text:"Targeted help",citations:[],issues:[]};
+  h.responses["/api/jobs"]=[{id:"remediation",kind:"lesson",owner_id:"lesson",status:"succeeded",result:{course_id:"course"}}];
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);await settle();
+  assert.equal(h.fields.get("result-panel").hidden,false);
+  assert.equal(h.fields.get("reading-scroll").scrollTop,260);
+  assert.equal(h.document.activeElement.id,"result-title");
+  assert.ok(descendants(h.fields.get("lesson")).some(node=>node.textContent==="Targeted help"));
+  }
+});
+
+test("resumed cross-lesson practice aligns its address and identifies the tested material", async () => {
+  const active={id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",purpose:"bank_practice",bank_practice:true,threshold:.8,instructions:"Choose",context:{course:"Mechanics",path:["Foundations","Motion","Forces"]},questions:[]};
+  const h=workspace(new Map(),active);h.window.location.pathname="/courses/course/lessons/acceleration";
+  await boot(h);
+  assert.equal(h.window.location.pathname,"/courses/course/lessons/lesson");
+  assert.equal(vm.runInContext("state.concept",h.context),"lesson");
+  assert.match(h.fields.get("exam-context").textContent,/Mechanics \/ Foundations \/ Motion \/ Forces \/ Practice only/);
+  assert.equal(h.requests.some(path=>path.includes("/concepts/")),false);
+});
+
+async function previewAuditPdf(h) {
+  h.fields.get("goal").value="Learn this material";
+  h.fields.get("pdf").files=[{name:"a.pdf",size:100}];h.fields.get("pdf").emit("change");
+  h.responses["/api/imports/preview"]={valid:true,import_id:"prepared",files:[{path:"a.pdf",pages:1,duplicate_of:null,error:null,sha256:"abc"}],pages:1,characters:100,bytes:100,errors:[],notice:"Local preview"};
+  h.fields.get("preview-import").emit("click");await settle();
+}
+
+test("missing model setup is explained beside import and preserves the preview", async () => {
+  const h=workspace();await boot(h);await previewAuditPdf(h);
+  h.fields.get("model").value="__custom__";h.fields.get("custom-model").value="";
+  h.fields.get("upload-form").emit("submit");await settle();
+  assert.equal(h.fields.get("import-error").hidden,false);
+  assert.match(h.fields.get("import-error").textContent,/Choose a model in Settings/);
+  assert.equal(h.requests.includes("/api/provider-check"),false);
+  assert.equal(h.document.activeElement.id,"configure-import");
+  h.fields.get("configure-import").emit("click");
+  assert.equal(h.fields.get("settings-dialog").open,true);
+  h.fields.get("custom-model").value="configured-model";h.fields.get("custom-model").emit("input");
+  h.fields.get("close-settings").emit("click");
+  assert.equal(h.fields.get("goal").value,"Learn this material");
+  assert.equal(h.fields.get("pdf").files.length,1);
+  assert.equal(h.fields.get("import-error").hidden,true);
+  assert.equal(h.document.activeElement.id,"configure-import");
+});
+
+test("a finished import offers learning directly while generation tasks stay minimized", async () => {
+  const h=workspace();await boot(h);await previewAuditPdf(h);
+  h.responses["/api/provider-check"]={capabilities:["JSON"],notice:"Synthetic check"};
+  h.responses["/api/imports/prepared/start"]={id:"import-job",kind:"course",status:"queued"};
+  h.fields.get("upload-form").emit("submit");await settle();
+  assert.match(h.fields.get("import-status").textContent,/Preparing your course/);
+  h.responses["/api/courses"]=[{id:"course",title:"Mechanics"}];
+  h.responses["/api/jobs"]=[{id:"import-job",kind:"course",status:"succeeded",result:{course_id:"course"}}];
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);await settle();
+  assert.equal(h.fields.get("import-ready").hidden,false);
+  assert.match(h.fields.get("import-ready-status").textContent,/Mechanics is ready/);
+  assert.equal(h.fields.get("welcome-create").textContent,"Create another course");
+  assert.match(h.fields.get("welcome-open").textContent,/Start learning Mechanics/);
+  assert.equal(h.fields.get("jobs-panel").hidden,true);
+  h.responses["/api/courses/course/next"]={type:"lesson",concept_id:"lesson"};
+  let destination;h.window.location.assign=value=>{destination=value;};
+  h.fields.get("import-ready-link").emit("click");await settle();
+  assert.equal(destination,"/courses/course/lessons/lesson");
+});
+
+test("completed courses show recall timing and offer revisiting rather than an alert", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course";
+  h.responses["/api/courses/course"].progress.lesson.mastered=true;
+  h.responses["/api/courses/course/dashboard"].next={type:"complete",reason:"Every lesson has passed.",next_review_at:"2030-01-03T10:00:00+00:00"};
+  h.responses["/api/courses/course/next"]={type:"complete",message:"All lessons passed for now.",next_review_at:"2030-01-03T10:00:00+00:00"};
+  h.responses["/api/courses/course/review-queue"]={total:0,remaining:0,batch:[],deferred:[],next_review_at:"2030-01-03T10:00:00+00:00"};
+  await boot(h);
+  assert.equal(h.fields.get("next-button").textContent,"Revisit lessons");
+  assert.equal(h.fields.get("course-completion").hidden,false);
+  assert.match(h.fields.get("course-completion").textContent,/Next recall:/);
+  h.fields.get("next-button").emit("click");await settle();
+  assert.equal(h.fields.get("status").textContent,"");
+  assert.equal(h.document.activeElement.id,"outline-query");
+  h.fields.get("show-review-queue").emit("click");await settle();
+  assert.ok(descendants(h.fields.get("review-list")).some(node=>node.textContent.includes("Next recall:")));
+});
+
+test("an open history refreshes after submission and uses learner-facing test labels", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  const old={id:"old",scope:"concept",purpose:"bank_practice",context:{course:"Mechanics",path:["Foundations","Motion","Forces"]},result:{passed:false,score:.5,feedback:[],submitted_at:"2026-01-01T10:00:00Z"}};
+  h.responses["/api/courses/course/history"]=[old];await boot(h);
+  h.fields.get("history-button").emit("click");await settle();
+  assert.match(h.fields.get("history").children[0].children[0].textContent,/Practice only/);
+  const active={id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",purpose:"practice",threshold:.8,instructions:"Choose",questions:[{id:"q1",prompt:"Question",options:[{id:"A",text:"Choice"}]}]};
+  h.context.activeForHistory=active;await vm.runInContext("renderExam(activeForHistory)",h.context);
+  h.responses["/api/courses/course/history"]=[{...old,id:"exam",purpose:"practice",result:{...old.result,score:1,passed:true}},old];
+  descendants(h.fields.get("questions")).find(node=>node.type==="checkbox").checked=true;
+  h.fields.get("exam-form").emit("submit");h.fields.get("test-confirm-submit").emit("click");await settle();
+  assert.equal(h.fields.get("history-panel").hidden,false);
+  assert.equal(h.fields.get("history").children.length,2);
+  assert.match(h.fields.get("history").children[0].children[0].textContent,/Lesson mastery check.*100%/);
+});
+
+test("passage actions retain drafts and quote with provenance without sending", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/concepts/lesson/lesson"].lesson.sections=[{heading:"Forces",text:"Force changes motion.",citations:[{source_id:"source",source_title:"Physics",page:1}]}];
+  await boot(h);
+  h.fields.get("message").value="My existing thought";
+  const actions=h.fields.get("lesson").children.find(n=>n.id==="passage-0").children.find(n=>n.className==="passage-actions");
+  actions.firstElementChild.emit("click");
+  for(let i=0;i<30&&vm.runInContext("state.busy",h.context);i++)await new Promise(r=>setImmediate(r));
+  assert.match(h.fields.get("message").value,/My existing thought/);
+  assert.match(h.fields.get("message").value,/Physics, p\. 1/);
+  assert.match(h.fields.get("message").value,/#passage-0/);
+  assert.equal(h.requests.some(p=>p.includes("/jobs/tutor")),false);
+  h.ui.setExamMode(true);assert.equal(h.fields.get("selection-tools").hidden,true);
+});
+
+test("discussion search includes older saved messages and retains reading place on arrival", async () => {
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  const rows=Array.from({length:90},(_,i)=>({id:i+1,role:"assistant",content:{text:`Reply ${i}`,citations:[]}}));
+  h.responses["/api/concepts/lesson/conversation"].messages=rows;
+  await boot(h);
+  assert.equal(h.fields.get("conversation").children.length,40);
+  h.fields.get("conversation-query").value="Reply 1";
+  h.fields.get("conversation-find-previous").emit("click");
+  assert.equal(h.fields.get("conversation-status").textContent,"Match 11 of 11.");
+  h.fields.get("teacher-scroll").scrollHeight=8000;
+  h.fields.get("teacher-scroll").clientHeight=500;
+  h.fields.get("teacher-scroll").scrollTop=123;
+  h.fields.get("teacher-scroll").emit("scroll");
+  vm.runInContext('window.CoeusConversation.render([...'+JSON.stringify(rows)+',{id:91,role:"assistant",content:{text:"New reply",citations:[]}}],null)',h.context);
+  assert.equal(h.fields.get("teacher-scroll").scrollTop,123);
+  assert.equal(h.fields.get("conversation-new").hidden,false);
+  h.fields.get("conversation-latest").emit("click");
+  assert.equal(h.fields.get("teacher-scroll").scrollTop,8000);
+  assert.equal(h.fields.get("conversation-new").hidden,true);
+});
+
+test("test review requires complete answers, restores flags and submits only after confirmation", async () => {
+  const active={id:"exam",course_id:"course",scope:"concept",scope_id:"lesson",threshold:.8,instructions:"Choose",questions:[{id:"q1",prompt:"Question",options:[{id:"A",text:"Choice"}]}]};
+  const h=workspace(new Map(),active);
+  h.responses["/api/exams/exam/draft"]={answers:[],flags:["q1"]};await boot(h);
+  assert.match(h.fields.get("test-navigator").firstElementChild.textContent,/Unanswered.*Flagged/);
+  h.fields.get("exam-form").emit("submit");
+  assert.equal(h.fields.get("test-confirm-submit").disabled,true);
+  assert.equal(h.requests.some(p=>p.endsWith("/submit")),false);
+  const option=descendants(h.fields.get("questions")).find(n=>n.type==="checkbox");option.checked=true;
+  h.fields.get("exam-form").emit("input");h.fields.get("exam-form").emit("submit");
+  assert.equal(h.fields.get("test-confirm-submit").disabled,false);
+  assert.match(h.fields.get("test-review-summary").textContent,/1 of 1 answered.*1 flagged/);
+  h.fields.get("test-confirm-submit").emit("click");await settle();
+  assert.equal(h.requestBodies.get("/api/exams/exam/draft").flags[0],"q1");
+  assert.equal(h.requests.filter(p=>p.endsWith("/submit")).length,1);
+});
+
+test("activity is quiet, dismissible and opens the matching minimized task",async()=>{
+  const h=workspace();await boot(h);
+  h.responses["/api/jobs"]=[{id:"failed-task",kind:"exam",owner_id:"lesson",status:"failed",error:"A checked stage needs replacement",updated_at:"2026-12-12T10:00:00Z"}];
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);
+  assert.equal(h.fields.get("activity-panel").hidden,true);
+  assert.match(h.fields.get("activity-button").textContent,/1/);
+  const notice=h.fields.get("activity-list").firstElementChild;
+  notice.children[1].emit("click");await settle();
+  assert.equal(h.fields.get("jobs-panel").hidden,false);
+  assert.equal(h.document.getElementById("job-details-failed-task").hidden,false);
+  notice.children[2].emit("click");await settle();
+  await vm.runInContext("window.CoeusRecovery.loadJobs()",h.context);
+  assert.equal(h.fields.get("activity-button").textContent,"Activity");
+  assert.equal(h.requests.some(p=>p.endsWith("/resume")),false);
+});
+
+test("settings distinguish unsaved values and dated checks; reading preferences reset separately",async()=>{
+  const h=workspace();await boot(h);
+  h.fields.get("settings-show-appearance").emit("click");
+  assert.equal(h.fields.get("settings-appearance").hidden,false);
+  h.fields.get("custom-model").value="new-model";h.fields.get("custom-model").emit("input");
+  assert.match(h.fields.get("connection-save-state").textContent,/Unsaved/);
+  assert.match(h.fields.get("connection-check-state").textContent,/Not checked/);
+  vm.runInContext("window.CoeusSettings.checked(true)",h.context);
+  assert.match(h.fields.get("connection-check-state").textContent,/Last checked.*succeeded/);
+  h.ui.applyAppearance({theme:"dark",spacing:"relaxed",measure:"narrow"});
+  assert.equal(h.document.documentElement.style["--reading-spacing"],"2");
+  h.fields.get("reset-reading").emit("click");
+  assert.equal(h.document.documentElement.style["--reading-spacing"],"1.75");
+  assert.equal(h.document.documentElement.dataset.theme,"dark");
+  assert.equal(h.requests.some(p=>p.includes("provider-check")),false);
+});
+
+test("reference page history returns to the original page and keeps PDF identity",async()=>{
+  const h=workspace();h.window.location.pathname="/courses/course/lessons/lesson";
+  h.responses["/api/sources/source"]={title:"Physics",kind:"pdf",pages:{1:"First",2:"Second"}};
+  for(const page of [1,2])h.responses[`/api/sources/source/evidence?page=${page}&quote=`]={source_id:"source",title:"Physics",kind:"pdf",page,text:`Page ${page}`,pdf_available:true};
+  await boot(h);
+  await vm.runInContext('showSource({source_id:"source",page:1,quote:""})',h.context);
+  h.fields.get("reference-next").emit("click");await settle();
+  assert.match(h.fields.get("reference-status").textContent,/original page 2/);
+  h.fields.get("reference-back").emit("click");await settle();
+  assert.match(h.fields.get("reference-status").textContent,/original page 1/);
+  assert.ok(descendants(h.fields.get("source-content")).some(n=>n.tag==="iframe"&&n.src.endsWith("/pdf#page=1")));
+  assert.equal(JSON.parse(h.storage.get("coeus.references.course")).length,2);
+});
+
+test("notebook preview renders emphasis and return links without executable markup",()=>{
+  const h=workspace();
+  const rendered=vm.runInContext('window.CoeusRender.render("**Reasoning** [Return](/courses/course/lessons/lesson#passage-0) [Unsafe](javascript:alert) <img src=x onerror=alert()>")',h.context);
+  const all=descendants(rendered);
+  assert.ok(all.some(n=>n.tag==="strong"&&n.textContent==="Reasoning"));
+  assert.equal(all.filter(n=>n.tag==="a").length,1);
+  assert.equal(all.some(n=>n.tag==="img"||n.tag==="script"),false);
 });

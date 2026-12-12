@@ -67,3 +67,89 @@ button,.citation{min-height:28px;min-width:28px}.evidence-card{border-top:1px so
   .workspace .study-grid[data-open-panes][data-pane-set] { grid-template-columns: minmax(0, 1fr); }
   .workspace .study-grid > .workspace-window { grid-column: 1 / -1; }
 }
+
+/* Round 02: measured flex rows support independent widths without empty columns. */
+.workspace .study-grid[data-open-panes] { display: flex; position: relative; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.workspace .study-grid > .workspace-window { flex-grow: 0; flex-shrink: 0; box-sizing: border-box; max-width: 100%; }
+.pane-divider { position: absolute; width: 12px; z-index: 3; cursor: col-resize; touch-action: none; border-radius: 6px; }
+.pane-divider::after { content: ""; position: absolute; left: 5px; width: 2px; top: 12px; bottom: 12px; background: var(--line); }
+.pane-divider:hover::after,.pane-divider:focus::after { background: var(--accent); }
+.pane-divider:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pane-actions { display: flex; align-items: start; gap: .5rem; padding: .3rem .8rem; border-bottom: 1px solid var(--line); font-size: .75rem; }
+.pane-actions details { margin-left: auto; }
+.pane-actions summary { cursor: pointer; padding: .35rem; }
+.pane-actions button { padding: .3rem .45rem; font-size: .75rem; }
+.workspace-layout-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-bottom: .8rem; }
+.workspace-layout-tools label { display: flex; align-items: center; gap: .4rem; margin: 0; font-size: .8rem; }
+.workspace-layout-tools select { width: auto; margin: 0; }
+body[data-focus-pane]:not([data-focus-pane=""]) :is(#learning-dashboard,#review-panel,#notebook-panel,#generation-panel,#history-panel,#jobs-panel) { display: none !important; }
+.library-controls { font-size: .8rem; margin-bottom: .8rem; }
+.library-controls label { margin: .4rem 0; }
+.library-controls input,.library-controls select { font-size: .8rem; padding: .4rem; }
+.library-course { margin-bottom: .8rem; }
+.library-course > .quiet { font-size: .7rem; padding: .2rem .4rem; }
+.course-recency { display: block; font-size: .65rem; color: var(--muted); line-height: 1.6; margin-top: .2rem; }
+.outline-controls { font-size: .75rem; }
+.outline-controls input { font-size: .8rem; padding: .4rem; }
+.outline-controls button { font-size: .7rem; padding: .25rem .4rem; }
+.lesson-navigation { margin: .5rem 0 1rem; padding: .6rem 0; border-top: 1px solid var(--line); }
+#lesson-breadcrumb,#lesson-neighbors { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+#lesson-breadcrumb { font-size: .8rem; margin-bottom: .5rem; }
+#lesson-breadcrumb .navigation-link { padding: .3rem; }
+#lesson-breadcrumb button { font-size: .8rem; padding: .3rem; }
+#lesson-navigation-status { margin: .4rem 0; }
+
+/* Readable illustrations keep labels as wrapping text instead of tiny SVG nodes. */
+.relationship-map { display: grid; gap: 1rem; }
+.relationship-group { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.relationship-group h4 { background: var(--accent-soft); padding: .8rem; margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.relationship-group ul { list-style: none; padding: 0 .8rem; margin: 0; }
+.relationship-group li { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1.3fr); gap: .6rem; padding: .9rem 0; border-top: 1px solid var(--line); align-items: center; overflow-wrap: anywhere; line-height: 1.65; }
+.relationship-arrow { color: var(--accent); font-size: 1.4rem; }
+.visual-purpose { font-weight: 600; }
+.visual-reading-guide { padding: .7rem; border-left: 3px solid var(--accent); background: var(--surface-alt); }
+.visual-plot { max-width: 100%; overflow-x: auto; margin: .8rem 0; }
+.course-visual .visual-plot svg { width: 780px; min-width: 780px; max-width: none; height: 390px; }
+.course-visual .visual-plot svg text { font-size: 16px; }
+.plot-grid { stroke: var(--line); stroke-width: 1; }
+.external-reference-notice { border-left: 3px solid var(--accent); padding: .6rem; background: var(--accent-soft); font-size: .85rem; }
+.bubble > a { display: block; font-size: .85rem; margin: .4rem 0; overflow-wrap: anywhere; }
+@media (max-width: 500px) { .relationship-group li { grid-template-columns: minmax(0,1fr); gap: .25rem; } .relationship-arrow { display: none; } }
+
+.course-visual table { table-layout: fixed; }
+.course-visual td,.course-visual th,.visual-axis-label { overflow-wrap: anywhere; }
+
+/* Test actions stay outside the resizable/collapsible reading panes. */
+.assessment-toolbar{position:sticky;top:0;z-index:8;background:var(--surface,#fff);padding:1rem 1.25rem;border:1px solid var(--line,#ddd);border-radius:1rem;margin-bottom:1rem;box-shadow:0 3px 14px #00000008}
+.assessment-toolbar h2{margin:0 0 .65rem;font-size:1.2rem}
+.assessment-actions{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+.assessment-toolbar p{margin:.4rem 0}
+.assessment-toolbar details{margin-top:.5rem}
+.prepared-test-row{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:.65rem 0;border-bottom:1px solid var(--line,#ddd)}
+#prepared-tests-list{max-height:35vh;overflow:auto}
+@media(max-width:600px){.assessment-toolbar{padding:.75rem}.assessment-actions button{flex:1 1 auto}}
+
+/* Keep reading/focus targets below the live title/test bar, even when it wraps. */
+html{scroll-padding-top:var(--assessment-toolbar-height,0px)}
+#prepared-tests-list{max-height:min(40vh,22rem);overflow:auto;overscroll-behavior:contain}
+#import-ready{padding:.75rem;border:1px solid var(--line);border-radius:.6rem;margin:.75rem 0}
+#welcome-open{display:inline-block;margin:0 1rem 1rem 0}
+#welcome-open[hidden]{display:none}
+#exam-context{margin-bottom:1rem}
+
+.compact-actions,.passage-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin:.5rem 0}.compact-actions button,.passage-actions button{font-size:.76rem;padding:.4rem .6rem}.conversation-tools{padding:.4rem 1rem}.conversation-tools input{max-width:100%}.conversation-match{outline:2px solid var(--accent);outline-offset:3px}#notebook-preview{border:1px solid var(--line);padding:1rem;margin:.7rem 0;overflow-wrap:anywhere}#selection-excerpt{max-height:8rem;overflow:auto;white-space:pre-wrap}.citation{position:relative}.citation-preview{display:none;position:absolute;z-index:10;left:0;top:100%;width:min(24rem,65vw);padding:.7rem;background:var(--surface);color:var(--ink);border:1px solid var(--line);font-size:.8rem;text-align:left;white-space:normal}.citation:hover .citation-preview,.citation:focus .citation-preview{display:block}#conversation-new{font-size:.75rem}
+
+/* Reading preferences and inspection use only saved/rendered material. */
+.reading-content, .reading-preview, #notebook-preview, .bubble .formatted-content {line-height:var(--reading-spacing,1.75);max-width:var(--reading-measure,68ch)}
+.reading-preview {font-family:var(--reading-font);font-size:var(--reading-size);padding:1rem;background:var(--surface-alt)}
+.settings-grid {display:block}.settings-grid > section {padding-top:1rem}
+#test-navigator {max-height:12rem;overflow:auto}#test-navigator button {font-size:.85rem}
+.visual-dialog {width:min(96vw,1400px);max-width:96vw;max-height:94vh;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:1.5rem}
+.visual-scroll {max-height:65vh;overflow:auto}#visual-viewport {width:calc(100% * var(--visual-scale,1));min-width:100%}#visual-viewport .course-visual {font-size:calc(1rem * var(--visual-scale,1))}#visual-viewport img {max-height:none;width:100%;object-fit:contain}#visual-viewport svg {width:100%;height:auto}
+#connection-summary {max-width:22ch;overflow-wrap:anywhere}#activity-list {max-height:24rem;overflow:auto}
+
+/* One scroll surface keeps the full teacher pane reachable at every pane width. */
+.chat-body {overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.chat-body > * {flex-shrink:0}
+.chat-body > .conversation {flex:none;overflow:visible}
+.chat-body > .compact-actions {position:sticky;top:0;z-index:1;background:var(--surface);padding:.4rem 1rem;margin:0}

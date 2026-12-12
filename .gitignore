@@ -179,3 +179,6 @@ core.txt
 .uv-cache/
 data/
 .ruff_cache/
+
+# Local tool comparisons
+/docs/private-comparisons/
